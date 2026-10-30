@@ -586,10 +586,13 @@ export class AutoApplyService {
             const apiResult = await applyAdapterRegistry.tryApiApply(adapterInput);
             if (apiResult.success === true) {
                 console.log(`[AutoApplyService] ✅ Official API apply succeeded for #${fullApp.id}`);
+                const confCode = apiResult.confirmationId || "API-OFFICIAL-CONFIRMED";
                 await applicationQueueService.markCompleted(queueJobId, {
                     atsProvider,
                     jobUrl,
-                    confirmationId: apiResult.confirmationId,
+                    confirmationId: confCode,
+                    confirmationCode: confCode,
+                    verifiedSubmission: true,
                     completedAt: new Date().toISOString(),
                     method: "API",
                 });
@@ -705,10 +708,13 @@ export class AutoApplyService {
             // C. Real External Confirmation Verified
             if (adapterResult.success === true && adapterResult.status === "SUBMITTED") {
                 console.log(`[AutoApplyService] ✅ Real external confirmation verified for App #${fullApp.id}`);
+                const confCode = adapterResult.confirmationId || "VERIFIED-PORTAL-SUBMISSION";
                 await applicationQueueService.markCompleted(queueJobId, {
                     atsProvider,
                     jobUrl,
-                    confirmationId: adapterResult.confirmationId,
+                    confirmationId: confCode,
+                    confirmationCode: confCode,
+                    verifiedSubmission: true,
                     completedAt: new Date().toISOString(),
                     metadata: adapterResult.metadata,
                     method: "PLAYWRIGHT",

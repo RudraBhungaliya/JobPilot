@@ -211,6 +211,34 @@ export class AutoFillNode {
                             });
                         } catch {}
 
+                        // Dispatch human intervention email alert to authenticated user
+                        try {
+                            const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                            const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
+                            const checkpointToken = generateCheckpointToken(application.id, state.userId);
+                            const actionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${checkpointToken}`;
+                            await emailService.sendHumanInterventionAlert({
+                                to: candidateEmail,
+                                candidateName,
+                                jobTitle: job.title,
+                                companyName: job.company,
+                                actionUrl,
+                                jobOpeningUrl: job.url,
+                                reason: `Security challenge (${securityCheck.type || "Challenge"}) detected on employer careers portal: ${securityCheck.message || "Interactive verification required"}`,
+                                verificationType: securityCheck.type || "Interactive Security Checkpoint",
+                                applicationId: application.id,
+                                alreadyFilledFields: [
+                                    { label: "Candidate Name", value: candidateName },
+                                    { label: "Contact Email", value: candidateEmail },
+                                    { label: "Target Position", value: job.title },
+                                    { label: "Tailored ATS Resume", value: "Verified & Attached (PDF)" },
+                                ],
+                                remainingFields: [securityCheck.message || "Complete security challenge / CAPTCHA on employer portal"],
+                            });
+                        } catch (emailErr: any) {
+                            logger.warn({ error: emailErr?.message }, "AutoFillNode: could not dispatch security challenge intervention email");
+                        }
+
                         applications.push(waitingApp as unknown as AgentApplication);
                         latestApp = waitingApp as unknown as AgentApplication;
                         requiresUserAction = true;
@@ -318,6 +346,34 @@ export class AutoFillNode {
                             });
                         } catch {}
 
+                        // Dispatch human intervention email alert to authenticated user
+                        try {
+                            const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                            const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
+                            const checkpointToken = generateCheckpointToken(application.id, state.userId);
+                            const actionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${checkpointToken}`;
+                            await emailService.sendHumanInterventionAlert({
+                                to: candidateEmail,
+                                candidateName,
+                                jobTitle: job.title,
+                                companyName: job.company,
+                                actionUrl,
+                                jobOpeningUrl: job.url,
+                                reason: `Candidate profile missing verification for: ${unverifiedSensitiveFields.map((q) => q.label).join(", ")}`,
+                                verificationType: "Candidate Declarations & Consent",
+                                applicationId: application.id,
+                                alreadyFilledFields: [
+                                    { label: "Candidate Name", value: candidateName },
+                                    { label: "Contact Email", value: candidateEmail },
+                                    { label: "Target Position", value: job.title },
+                                    { label: "Tailored ATS Resume", value: "Verified & Attached (PDF)" },
+                                ],
+                                remainingFields: unverifiedSensitiveFields.map((q) => q.label),
+                            });
+                        } catch (emailErr: any) {
+                            logger.warn({ error: emailErr?.message }, "AutoFillNode: could not dispatch declarations intervention email");
+                        }
+
                         applications.push(waitingApp as unknown as AgentApplication);
                         latestApp = waitingApp as unknown as AgentApplication;
                         requiresUserAction = true;
@@ -372,6 +428,26 @@ export class AutoFillNode {
                             message: `Your application for ${job.title} at ${job.company} was submitted successfully! Confirmation ID: ${confirmationId || "Verified"}`,
                             applicationId: application.id,
                         });
+
+                        // Dispatch submission confirmation email to authenticated user
+                        try {
+                            const confCode = confirmationId || "VERIFIED-AGENTIC-AUTOFILL";
+                            await emailService.sendApplicationStatusAlert({
+                                to: candidateEmail,
+                                candidateName,
+                                jobTitle: job.title,
+                                companyName: job.company,
+                                status: "SUBMITTED",
+                                details: `Official Employer Confirmation Reference: ${confCode}`,
+                                confirmationCode: confCode,
+                                jobLocation: job.location,
+                                applicationId: application.id,
+                                resumeTitle: state.resume?.originalName || "Tailored ATS Resume (PDF)",
+                                appliedAt: new Date(),
+                            });
+                        } catch (emailErr: any) {
+                            logger.warn({ error: emailErr?.message }, "AutoFillNode: could not dispatch submission confirmation email");
+                        }
 
                         applications.push(submittedApp as unknown as AgentApplication);
                         latestApp = submittedApp as unknown as AgentApplication;

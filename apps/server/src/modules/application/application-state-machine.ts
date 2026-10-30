@@ -202,12 +202,12 @@ export class ApplicationStateMachine {
                 },
             });
 
-            const shouldSendInterventionAlert = !alreadyNotifiedIntervention && currentStatus !== "WAITING_FOR_USER";
+            const shouldSendInterventionAlert = !alreadyNotifiedIntervention;
 
             if (shouldSendInterventionAlert) {
-                const candidateEmail = application.user.profile?.email || application.user.email;
+                const candidateEmail = application.user.email || application.user.profile?.email;
                 const candidateName = application.user.profile?.firstName
-                    ? `${application.user.profile.firstName} ${application.user.profile.lastName || ""}`
+                    ? `${application.user.profile.firstName} ${application.user.profile.lastName || ""}`.trim()
                     : "Candidate";
 
                 if (candidateEmail) {
@@ -274,7 +274,7 @@ export class ApplicationStateMachine {
             const shouldSendSubmissionAlert = !alreadyNotified && currentStatus !== "SUBMITTED" && currentStatus !== "APPLIED";
 
             if (shouldSendSubmissionAlert) {
-                const candidateEmail = application.user.profile?.email || application.user.email;
+                const candidateEmail = application.user.email || application.user.profile?.email;
                 const candidateName = application.user.profile?.firstName
                     ? `${application.user.profile.firstName} ${application.user.profile.lastName || ""}`.trim()
                     : "Candidate";

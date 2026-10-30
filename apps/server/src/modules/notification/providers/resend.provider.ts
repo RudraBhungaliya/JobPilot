@@ -94,7 +94,6 @@ export class ResendEmailProvider implements IEmailProvider {
                     // Extract authorized account email from Resend message if present
                     const match = error.message?.match(/own email address \(([^)]+)\)/i);
                     const targetSandbox = match ? match[1].trim() : sandboxRedirect!;
-
                     if (targetSandbox && !to.includes(targetSandbox)) {
                         console.warn(
                             `[ResendEmailProvider] Development sandbox routing: explicitly redirecting alert from [${to.join(", ")}] to authorized development recipient [${targetSandbox}]`
