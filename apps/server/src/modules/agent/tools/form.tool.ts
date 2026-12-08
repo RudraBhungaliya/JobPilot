@@ -1,7 +1,7 @@
 import type { Frame, Page } from "playwright";
 
-import candidateTool from "../candidate/candidate.tool.js";
 import candidateService from "../candidate/candidate.service.js";
+import candidateMapper from "../candidate/candidate.mapper.js";
 import formQuestionAIService from "../../ai/form-question-ai.service.js";
 import resumeUploadTool from "./resume-upload.tool.js";
 import submissionVerificationTool from "./submission-verification.tool.js";
@@ -26,6 +26,7 @@ export interface FormFillResult {
 
 export interface CompleteApplicationOptions {
     userId: string;
+    applicationId?: string;
     resumeId?: string;
     resume?: {
         fileUrl?: string;
@@ -227,6 +228,7 @@ class FormTool {
         fields: FormField[],
         userId: string,
         resumeId?: string,
+        applicationId?: string,
     ): Promise<FormFillResult[]> {
         const results: FormFillResult[] = [];
 
@@ -235,6 +237,10 @@ class FormTool {
             resumeId,
         );
         const resumeText = profileContext.resumeText || undefined;
+
+        const resolvedAnswers = applicationId
+            ? await this.loadResolvedAnswers(applicationId)
+            : new Map<string, string>();
 
         for (const field of fields) {
             const type = field.type.toLowerCase();
@@ -248,13 +254,10 @@ class FormTool {
                 continue;
             }
 
-            let answer =
-                await candidateTool.answer(
-                    userId,
-                    field.name,
-                    field.label,
-                    resumeId,
-                );
+            const humanAnswer = this.findResolvedAnswer(field, resolvedAnswers);
+            let answer = humanAnswer
+                ? { value: humanAnswer, source: "PROFILE" as const, confidence: "HIGH" as const }
+                : candidateMapper.resolve(field.name, field.label, profileContext);
 
             if (!answer.value) {
                 const consentValue = this.defaultConsentValue(field);
@@ -327,7 +330,7 @@ class FormTool {
                     await locator.setChecked(checked).catch(() => locator.click().catch(() => {}));
                 } else if (type === "radio") {
                     const radioVal = answer.value.toLowerCase();
-                    const groupRadios = page.locator(`input[type="radio"][name="${CSS.escape(field.name)}"]`);
+                    const groupRadios = page.locator(`input[type="radio"][name="${this.escapeAttributeValue(field.name)}"]`);
                     const radioCount = await groupRadios.count().catch(() => 0);
 
                     let checkedOne = false;
@@ -393,6 +396,17 @@ class FormTool {
                         await locator.click().catch(() => {});
                         await locator.pressSequentially(answer.value).catch(() => {});
                     });
+                }
+
+                const valueWasApplied = type === "checkbox"
+                    ? await locator.isChecked().catch(() => false) === ((answer.value.toLowerCase() === "true" || answer.value.toLowerCase() === "yes" || answer.value.toLowerCase() === "1" || answer.value.toLowerCase() === "on" || answer.value.toLowerCase() === "agree"))
+                    : type === "radio"
+                      ? await page.locator(`input[type="radio"][name="${this.escapeAttributeValue(field.name)}"]`).evaluateAll((radios) => radios.some((radio) => (radio as HTMLInputElement).checked)).catch(() => false)
+                      : type === "select"
+                        ? Boolean(await locator.inputValue().catch(() => ""))
+                        : (await locator.inputValue().catch(() => "")) === answer.value || (await locator.textContent().catch(() => "")) === answer.value;
+                if (!valueWasApplied) {
+                    throw new Error("The application field did not retain the requested value.");
                 }
 
                 results.push({
@@ -619,7 +633,13 @@ class FormTool {
 
             const root = await this.resolveFormRoot(page);
             const fields = await this.detectFields(root);
-            const fillResults = await this.fillFields(root, fields, options.userId, options.resumeId);
+            const fillResults = await this.fillFields(
+                root,
+                fields,
+                options.userId,
+                options.resumeId,
+                options.applicationId,
+            );
             allFillResults.push(...fillResults);
             lastMissing = this.detectOutsiderRequiredFields(fields, fillResults);
 
@@ -732,14 +752,50 @@ class FormTool {
         return page.locator("input:not([type='hidden']), textarea, select").count().catch(() => 0);
     }
 
+    private async loadResolvedAnswers(applicationId: string): Promise<Map<string, string>> {
+        const map = new Map<string, string>();
+        try {
+            const { prisma } = await import("@jobpilot/database");
+            const actions = await prisma.humanAction.findMany({
+                where: { applicationId, resolvedAt: { not: null } },
+                orderBy: { resolvedAt: "asc" },
+            });
+            for (const action of actions) {
+                const answers = action.answers as Record<string, unknown> | null;
+                if (!answers || typeof answers !== "object") continue;
+                for (const [k, v] of Object.entries(answers)) {
+                    if (v !== undefined && v !== null && String(v).trim()) {
+                        map.set(k.toLowerCase().trim(), String(v).trim());
+                    }
+                }
+            }
+        } catch {
+            // Non-blocking in mocked unit tests
+        }
+        return map;
+    }
+
+    private findResolvedAnswer(field: FormField, resolved: Map<string, string>): string | null {
+        if (resolved.size === 0) return null;
+        const candidates = [field.selector, field.name, field.label]
+            .map((c) => c?.toLowerCase().trim())
+            .filter(Boolean);
+        for (const key of candidates) {
+            if (resolved.has(key)) return resolved.get(key)!;
+        }
+        return null;
+    }
+
     private defaultConsentValue(field: FormField): string | null {
         const label = `${field.label} ${field.name}`.toLowerCase();
         const type = field.type.toLowerCase();
         if (type !== "checkbox" && type !== "radio") return null;
         if (/terms|agree|consent|certif|confirm|privac|acknowledg/i.test(label)) return "yes";
-        if (/authoriz|legally|eligib|work in/i.test(label)) return "yes";
-        if (/18 or older|age 18|legal age/i.test(label)) return "yes";
         return null;
+    }
+
+    private escapeAttributeValue(value: string): string {
+        return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     }
 }
 

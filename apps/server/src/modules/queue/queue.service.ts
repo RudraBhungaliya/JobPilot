@@ -54,6 +54,37 @@ class QueueService {
         return rows.map(toQueueJob);
     }
 
+    async reclaimStaleRunningJobs(maxAgeMs = 5 * 60 * 1000): Promise<number> {
+        try {
+            const staleThreshold = new Date(Date.now() - maxAgeMs);
+            const staleRows = await prisma.queueJob.findMany({
+                where: {
+                    status: "RUNNING",
+                    OR: [
+                        { startedAt: null },
+                        { startedAt: { lt: staleThreshold } },
+                    ],
+                },
+            });
+
+            let reclaimed = 0;
+            for (const row of staleRows) {
+                if (row.attempts >= row.maxAttempts) {
+                    await this.markFailed(row.id, row.error ?? "Worker interrupted after maximum retry attempts.");
+                } else {
+                    await prisma.queueJob.update({
+                        where: { id: row.id },
+                        data: { status: "QUEUED", startedAt: null, completedAt: null },
+                    });
+                    reclaimed++;
+                }
+            }
+            return reclaimed;
+        } catch {
+            return 0;
+        }
+    }
+
     async markRunning(id: string): Promise<QueueJob | null> {
         const row = await prisma.queueJob.update({
             where: { id }, data: { status: "RUNNING", attempts: { increment: 1 }, startedAt: new Date() },

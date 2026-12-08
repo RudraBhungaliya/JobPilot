@@ -31,6 +31,16 @@ class PlannerService {
             };
         }
 
+        if (state.application?.status === "RESUMED" && !state.autofillCompleted && state.selectedJobs.length > 0) {
+            const hasWebJob = state.selectedJobs.some(
+                (j) => j.source === "web_scraper" || j.platform === "web",
+            );
+            return {
+                action: hasWebJob || state.plannerAction === "AUTO_FILL" ? "AUTO_FILL" : "APPLY",
+                reason: "Resuming paused application after human checkpoint resolution.",
+            };
+        }
+
         if (state.scrapingCompleted && state.jobs.length === 0) {
             return {
                 action: "END",
@@ -123,6 +133,16 @@ class PlannerService {
             return {
                 action: "WAITING_FOR_USER",
                 reason: "Application paused awaiting candidate intervention.",
+            };
+        }
+
+        if (state.application?.status === "RESUMED" && !state.autofillCompleted && state.selectedJobs.length > 0) {
+            const hasWebJob = state.selectedJobs.some(
+                (j) => j.source === "web_scraper" || j.platform === "web",
+            );
+            return {
+                action: hasWebJob || state.plannerAction === "AUTO_FILL" ? "AUTO_FILL" : "APPLY",
+                reason: "Resuming paused application after human checkpoint resolution.",
             };
         }
 

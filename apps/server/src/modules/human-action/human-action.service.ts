@@ -4,6 +4,7 @@ import auditRepository from "../audit/audit.repository.js";
 import notificationService from "../notification/notification.service.js";
 import { eventEmitter } from "../../core/events/index.js";
 import logger from "../../core/logger/logger.js";
+import { syncAnswersToProfile } from "./profile-sync.helper.js";
 
 import type {
     CreateHumanActionInput,
@@ -57,6 +58,7 @@ class HumanActionService {
             applicationId: input.applicationId,
             humanActionId: humanAction.id,
             questionCount: input.questions.length,
+            questions: input.questions,
             timestamp: new Date().toISOString(),
         });
 
@@ -172,34 +174,9 @@ class HumanActionService {
                 actor: "USER",
         });
 
-        // Enrich candidate profile with any answered missing fields
+        // Enrich candidate profile with any answered missing or declaration fields
         try {
-            const { prisma } = await import("@jobpilot/database");
-            const profile = await prisma.profile.findUnique({
-                where: { userId },
-            });
-            if (profile) {
-                const profileUpdates: Record<string, any> = {};
-                for (const [key, val] of Object.entries(answers)) {
-                    const lowerKey = key.toLowerCase();
-                    const strVal = String(val).trim();
-                    if (!strVal) continue;
-                    if (lowerKey.includes("phone") && !profile.phone) profileUpdates.phone = strVal;
-                    if (lowerKey.includes("city") && !profile.city) profileUpdates.city = strVal;
-                    if (lowerKey.includes("location") && !profile.location) profileUpdates.location = strVal;
-                    if (lowerKey.includes("first") && !profile.firstName) profileUpdates.firstName = strVal;
-                    if (lowerKey.includes("last") && !profile.lastName) profileUpdates.lastName = strVal;
-                    if (lowerKey.includes("linkedin") && !profile.linkedin) profileUpdates.linkedin = strVal;
-                    if (lowerKey.includes("github") && !profile.github) profileUpdates.github = strVal;
-                    if (lowerKey.includes("portfolio") && !profile.portfolio) profileUpdates.portfolio = strVal;
-                }
-                if (Object.keys(profileUpdates).length > 0) {
-                    await prisma.profile.update({
-                        where: { id: profile.id },
-                        data: profileUpdates,
-                    });
-                }
-            }
+            await syncAnswersToProfile(userId, answers);
         } catch {
             // Non-blocking profile enrichment
         }
@@ -207,8 +184,28 @@ class HumanActionService {
         try {
             const { default: applicationQueueService } = await import("../queue/application-queue.service.js");
             await applicationQueueService.resumeWaitingJob(humanAction.applicationId, answers);
+            if (process.env.NODE_ENV !== "test") {
+                const { default: queueWorker } = await import("../queue/queue.worker.js");
+                void queueWorker.processNext().catch(() => {});
+            }
         } catch {
             // applicationQueue record might not exist or be active
+        }
+
+        if (humanAction.agentRunId) {
+            try {
+                const { default: queueService } = await import("../queue/queue.service.js");
+                const qJob = await queueService.getJobByRunId(humanAction.agentRunId);
+                if (qJob && qJob.status === "WAITING_FOR_USER") {
+                    await queueService.resumeJob(qJob.id);
+                    if (process.env.NODE_ENV !== "test") {
+                        const { default: queueWorker } = await import("../queue/queue.worker.js");
+                        void queueWorker.processNext().catch(() => {});
+                    }
+                }
+            } catch {
+                // Non-blocking agent queue resume
+            }
         }
 
         await auditRepository.create({

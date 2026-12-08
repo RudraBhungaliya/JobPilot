@@ -129,59 +129,55 @@ class ApplicationController {
         const answers = req.body?.answers || req.body?.metadata || {};
         let resolvedAction = null;
 
-        // 1. Resolve pending HumanAction if present
-        try {
-            const { default: humanActionService } = await import("../human-action/human-action.service.js");
-            const pending = await humanActionService.getPendingActions(req.user.id, id);
-            if (pending.length > 0) {
-                const latest = pending[0]!;
-                resolvedAction = await humanActionService.resolveAction(req.user.id, latest.id, answers);
-            }
-        } catch (err: any) {
-            // If human action resolution fails with error, report it
-            if (err.message && !err.message.includes("not found")) {
+        // 1. Resolve pending HumanAction if present (also transitions to RESUMED, enriches profile, and wakes queue)
+        const { default: humanActionService } = await import("../human-action/human-action.service.js");
+        const pending = await humanActionService.getPendingActions(req.user.id, id);
+
+        if (pending.length > 0) {
+            try {
+                resolvedAction = await humanActionService.resolveAction(req.user.id, pending[0]!.id, answers);
+            } catch (err: any) {
                 return res.status(400).json({
                     success: false,
-                    message: err.message,
+                    message: err.message || "Failed to resolve human action.",
                 });
             }
-        }
+        } else {
+            const { syncAnswersToProfile } = await import("../human-action/profile-sync.helper.js");
+            await syncAnswersToProfile(req.user.id, answers).catch(() => {});
 
-        // 2. Transition state machine WAITING_FOR_USER -> RESUMED
-        try {
-            const { default: ApplicationStateMachine } = await import("./application-state-machine.js");
-            await ApplicationStateMachine.transition({
-                applicationId: id,
-                newStatus: "RESUMED",
-                reason: "Application resumed by candidate.",
-                metadata: { answers },
-                actor: "USER",
-            });
-        } catch (stateErr) {
-            await applicationService.updateApplication(id, {
-                status: "RESUMED",
-            }).catch(() => {
-                return applicationService.updateApplication(id, { status: "QUEUED" });
-            });
-        }
+            try {
+                const { default: ApplicationStateMachine } = await import("./application-state-machine.js");
+                await ApplicationStateMachine.transition({
+                    applicationId: id,
+                    newStatus: "RESUMED",
+                    reason: "Application resumed by candidate.",
+                    metadata: { answers },
+                    actor: "USER",
+                });
+            } catch {
+                await applicationService.updateApplication(id, {
+                    status: "RESUMED",
+                }).catch(() => applicationService.updateApplication(id, { status: "QUEUED" }));
+            }
 
-        // 3. Resume ApplicationQueue job
-        try {
-            const { applicationQueueService } = await import("../queue/application-queue.service.js");
-            await applicationQueueService.resumeWaitingJob(id, answers);
-        } catch {
-            // Queue record may not exist
-        }
+            try {
+                const { applicationQueueService } = await import("../queue/application-queue.service.js");
+                await applicationQueueService.resumeWaitingJob(id, answers);
+                if (process.env.NODE_ENV !== "test") {
+                    const { default: queueWorker } = await import("../queue/queue.worker.js");
+                    void queueWorker.processNext().catch(() => {});
+                }
+            } catch {
+                // Queue record may not exist
+            }
 
-        try {
             await auditService.create(req.user.id, {
                 action: "USER_ACTION_COMPLETED",
                 description: `User action completed for application ${id}.`,
                 applicationId: id,
                 jobId: existing.jobId,
-            });
-        } catch {
-            // Ignore audit log failure
+            }).catch(() => {});
         }
 
         const updated = await applicationService.getApplication(id);
@@ -283,147 +279,32 @@ class ApplicationController {
 
             const answers = req.body?.answers || req.body?.metadata || { checkpoint: "RESOLVED" };
 
-            // 1. Resolve pending human action if present
-            try {
-                const { default: humanActionService } = await import("../human-action/human-action.service.js");
-                const pending = await humanActionService.getPendingActions(targetUserId, id);
-                if (pending.length > 0) {
-                    const latest = pending[0]!;
-                    await humanActionService.resolveAction(targetUserId, latest.id, answers);
+            // 1. Resolve pending human action (which also transitions -> RESUMED, syncs profile, and updates queue)
+            if (pendingActions.length > 0) {
+                const latest = pendingActions[0]!;
+                await humanActionService.resolveAction(targetUserId, latest.id, answers);
+            } else {
+                const { syncAnswersToProfile } = await import("../human-action/profile-sync.helper.js");
+                await syncAnswersToProfile(targetUserId, answers).catch(() => {});
+
+                try {
+                    const { default: ApplicationStateMachine } = await import("./application-state-machine.js");
+                    await ApplicationStateMachine.transition({
+                        applicationId: id,
+                        newStatus: "RESUMED",
+                        reason: "Verification checkpoint resolved by user.",
+                        metadata: answers,
+                        actor: "USER",
+                    });
+                } catch {
+                    // Fallback
                 }
-            } catch {
-                // Ignore if no action
+
+                const { applicationQueueService } = await import("../queue/application-queue.service.js");
+                await applicationQueueService.resumeWaitingJob(id, answers);
             }
 
-            // 2. State transition to RESUMED
-            try {
-                const { default: ApplicationStateMachine } = await import("./application-state-machine.js");
-                await ApplicationStateMachine.transition({
-                    applicationId: id,
-                    newStatus: "RESUMED",
-                    reason: "Verification checkpoint resolved by user.",
-                    metadata: answers,
-                    actor: "USER",
-                });
-            } catch {
-                // Fallback
-            }
-
-            // 2.5 Auto-sync user responses (Education, Experience, Contact info) to candidate profile in PostgreSQL
-            try {
-                const { prisma } = await import("@jobpilot/database");
-                const profile = await prisma.profile.findUnique({
-                    where: { userId: targetUserId },
-                    include: { educations: true, experiences: true },
-                });
-                if (profile) {
-                    const profileUpdates: any = {};
-
-                    // Education History
-                    const eduVal =
-                        answers["missing-field-education-history"] ||
-                        answers["Education History"] ||
-                        answers["education"] ||
-                        answers["highestDegree"];
-                    if (eduVal && typeof eduVal === "string" && eduVal.trim()) {
-                        let inst = eduVal.trim();
-                        let deg = "Undergraduate Degree";
-                        let field = "Computer Science & Engineering";
-                        if (inst.includes(".")) {
-                            const parts = inst.split(".");
-                            inst = parts[0]?.trim() || inst;
-                            deg = parts.slice(1).join(".").trim() || deg;
-                        } else if (inst.includes(",")) {
-                            const parts = inst.split(",");
-                            inst = parts[0]?.trim() || inst;
-                            deg = parts.slice(1).join(",").trim() || deg;
-                        }
-                        if (profile.educations.length === 0) {
-                            await prisma.profileEducation.create({
-                                data: {
-                                    profileId: profile.id,
-                                    institution: inst,
-                                    degree: deg,
-                                    fieldOfStudy: field,
-                                    currentlyStudying: true,
-                                },
-                            });
-                        } else {
-                            await prisma.profileEducation.update({
-                                where: { id: profile.educations[0]!.id },
-                                data: { institution: inst, degree: deg },
-                            });
-                        }
-                    }
-
-                    // Work Experience
-                    const expVal =
-                        answers["missing-field-work-experience"] ||
-                        answers["Work Experience"] ||
-                        answers["experience"];
-                    if (expVal && typeof expVal === "string" && expVal.trim()) {
-                        let comp = expVal.trim();
-                        let title = profile.currentTitle || "Software Engineer";
-                        if (comp.includes("@")) {
-                            const parts = comp.split("@");
-                            title = parts[0]?.trim() || title;
-                            comp = parts[1]?.trim() || comp;
-                        } else if (comp.includes(" at ")) {
-                            const parts = comp.split(" at ");
-                            title = parts[0]?.trim() || title;
-                            comp = parts[1]?.trim() || comp;
-                        }
-                        if (profile.experiences.length === 0) {
-                            await prisma.profileExperience.create({
-                                data: {
-                                    profileId: profile.id,
-                                    company: comp,
-                                    title: title,
-                                    description: expVal.trim(),
-                                    currentlyWorking: true,
-                                },
-                            });
-                        } else {
-                            await prisma.profileExperience.update({
-                                where: { id: profile.experiences[0]!.id },
-                                data: { company: comp, title: title, description: expVal.trim() },
-                            });
-                        }
-                        profileUpdates.currentCompany = comp;
-                        profileUpdates.currentTitle = title;
-                    }
-
-                    if (answers["Phone Number"] || answers["phone"]) {
-                        profileUpdates.phone = answers["Phone Number"] || answers["phone"];
-                    }
-                    if (answers["First Name"] || answers["firstName"]) {
-                        profileUpdates.firstName = answers["First Name"] || answers["firstName"];
-                    }
-                    if (answers["Last Name"] || answers["lastName"]) {
-                        profileUpdates.lastName = answers["Last Name"] || answers["lastName"];
-                    }
-                    if (answers["Email Address"] || answers["email"]) {
-                        profileUpdates.email = answers["Email Address"] || answers["email"];
-                    }
-
-                    if (Object.keys(profileUpdates).length > 0) {
-                        await prisma.profile.update({
-                            where: { id: profile.id },
-                            data: profileUpdates,
-                        });
-                    }
-                }
-            } catch (syncErr) {
-                console.warn("[ApplicationController] Failed to auto-sync checkpoint answers to candidate profile:", syncErr);
-            }
-
-            const { applicationQueueService } = await import("../queue/application-queue.service.js");
-            const updatedQueue = await applicationQueueService.resumeWaitingJob(
-                id,
-                answers,
-            );
-
-            // DIRECTLY SUBMIT THE FORM AFTER FINAL AGREEMENT
+            // 2. Directly submit the form after checkpoint approval
             try {
                 const { default: applicationSubmitService } = await import("./application-submit.service.js");
                 await applicationSubmitService.submitApplication(targetUserId, id);
@@ -439,7 +320,7 @@ class ApplicationController {
                 message: currentStatus === "SUBMITTED"
                     ? "Verification checkpoint resolved. Application submitted and verified by employer."
                     : `Verification checkpoint resolved. Application status: ${currentStatus}.`,
-                data: updatedApp || updatedQueue,
+                data: updatedApp,
                 status: currentStatus,
                 confirmationCode: updatedApp?.confirmationCode,
             });

@@ -1,11 +1,35 @@
 import { Router } from "express";
 
-import authMiddleware from "../auth/auth.middleware.js";
+import authMiddleware, { optionalAuthMiddleware } from "../auth/auth.middleware.js";
 import applicationController from "./application.controller.js";
-import humanActionController from "../human-action/human-action.controller.js";
 import humanActionRouter from "../human-action/human-action.routes.js";
 
 const router = Router();
+
+// Scoped checkpoint routes validate either an authenticated session OR a signed checkpoint token
+router.post(
+    "/:id/resolve-checkpoint",
+    optionalAuthMiddleware,
+    applicationController.resolveCheckpoint.bind(
+        applicationController,
+    ),
+);
+
+router.get(
+    "/pipeline/stats",
+    authMiddleware,
+    applicationController.getPipelineStats.bind(
+        applicationController,
+    ),
+);
+
+router.get(
+    "/:id",
+    optionalAuthMiddleware,
+    applicationController.getOne.bind(
+        applicationController,
+    ),
+);
 
 router.use(authMiddleware);
 
@@ -31,29 +55,8 @@ router.post(
 );
 
 router.get(
-    "/pipeline/stats",
-    applicationController.getPipelineStats.bind(
-        applicationController,
-    ),
-);
-
-router.post(
-    "/:id/resolve-checkpoint",
-    applicationController.resolveCheckpoint.bind(
-        applicationController,
-    ),
-);
-
-router.get(
     "/",
     applicationController.getAll.bind(
-        applicationController,
-    ),
-);
-
-router.get(
-    "/:id",
-    applicationController.getOne.bind(
         applicationController,
     ),
 );

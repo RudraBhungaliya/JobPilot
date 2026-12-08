@@ -230,26 +230,26 @@ export function JobSearchLoopsView({
   return (
     <div className="flex flex-1 flex-col gap-6 p-4 sm:p-6 max-w-7xl w-full mx-auto">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-white/[0.08] pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-[#E5E7EB] pb-5">
         <div>
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-              <Activity size={16} />
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0071E3]/10 text-[#0071E3]">
+              <Activity size={17} />
             </div>
-            <h1 className="text-base sm:text-lg font-semibold tracking-tight text-zinc-100">
+            <h1 className="text-xl font-bold tracking-tight text-[#1D1D1F]">
               Autonomous Job Search Loops & Campaigns
             </h1>
           </div>
-          <p className="text-xs text-zinc-400 mt-1">
+          <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
             Continuous background discovery across Greenhouse, Lever, Ashby, and Workday with automated Playwright submission and rate-governed queues.
           </p>
         </div>
 
         <button
           onClick={() => setIsCreating(true)}
-          className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 shadow-glow-blue transition-all self-start sm:self-auto"
+          className="flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer self-start sm:self-auto shadow-sm"
         >
-          <Plus size={14} />
+          <Plus size={15} />
           <span>Create New Loop</span>
         </button>
       </div>
@@ -257,17 +257,17 @@ export function JobSearchLoopsView({
       {/* Toast Notification */}
       {runResultToast && (
         <div
-          className={`flex items-center justify-between rounded-xl border p-4 text-xs font-medium transition-all ${
+          className={`flex items-center justify-between rounded-2xl border p-4 text-xs font-medium transition-all ${
             runResultToast.type === "success"
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-              : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+              ? "border-[#34C759]/30 bg-[#34C759]/10 text-[#248A3D]"
+              : "border-[#D93025]/30 bg-[#D93025]/10 text-[#D93025]"
           }`}
         >
           <div className="flex items-center gap-2">
-            <CheckCircle size={15} />
+            <CheckCircle size={16} />
             <span>{runResultToast.message}</span>
           </div>
-          <button onClick={() => setRunResultToast(null)} className="text-zinc-400 hover:text-white">
+          <button onClick={() => setRunResultToast(null)} className="text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer">
             ✕
           </button>
         </div>
@@ -275,13 +275,13 @@ export function JobSearchLoopsView({
 
       {/* CREATE NEW LOOP MODAL / STEPPER */}
       {isCreating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="relative w-full max-w-2xl rounded-2xl border border-white/[0.12] bg-[#10121a] shadow-2xl p-6 space-y-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="relative w-full max-w-2xl rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl p-6 space-y-6 text-[#1D1D1F]">
             {/* Stepper Header */}
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-4">
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-4">
               <div>
-                <h3 className="text-sm font-semibold text-zinc-100">Create Autonomous Job Search Loop</h3>
-                <p className="text-xs text-zinc-400 mt-0.5">
+                <h3 className="text-base font-semibold text-[#1D1D1F]">Create Autonomous Job Search Loop</h3>
+                <p className="text-xs text-[#6E6E73] mt-0.5">
                   Step {activeStep} of 5 &middot;{" "}
                   {activeStep === 1 && "Search & Target Information"}
                   {activeStep === 2 && "CV / Candidate Profile Selection"}
@@ -292,7 +292,7 @@ export function JobSearchLoopsView({
               </div>
               <button
                 onClick={() => setIsCreating(false)}
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.05] hover:text-white"
+                className="rounded-full p-2 text-[#6E6E73] hover:bg-[#F5F5F7] hover:text-[#1D1D1F] transition cursor-pointer"
               >
                 ✕
               </button>
@@ -304,7 +304,7 @@ export function JobSearchLoopsView({
                 <div
                   key={step}
                   className={`h-1.5 rounded-full transition-all ${
-                    activeStep >= step ? "bg-indigo-500 shadow-glow-blue/50" : "bg-zinc-800"
+                    activeStep >= step ? "bg-[#0071E3]" : "bg-[#E5E7EB]"
                   }`}
                 />
               ))}
@@ -314,31 +314,31 @@ export function JobSearchLoopsView({
             {activeStep === 1 && (
               <div className="space-y-4 text-xs">
                 <div>
-                  <label className="text-zinc-400 block mb-1 font-medium">Campaign / Loop Name *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Campaign / Loop Name *</label>
                   <input
                     type="text"
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full rounded-lg border border-white/[0.08] bg-[#161924] p-2.5 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     placeholder="e.g. Senior Backend Engineer - India MNCs"
                   />
                 </div>
 
                 <div>
-                  <label className="text-zinc-400 block mb-1 font-medium">Target Job Titles (Enter to add)</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Target Job Titles (Enter to add)</label>
                   <div className="flex gap-2 mb-2">
                     <input
                       type="text"
                       value={newTitleInput}
                       onChange={(e) => setNewTitleInput(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddTitle())}
-                      className="flex-1 rounded-lg border border-white/[0.08] bg-[#161924] p-2 text-zinc-100 focus:border-indigo-500 focus:outline-none text-xs"
+                      className="flex-1 rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none text-xs transition"
                       placeholder="e.g. Distributed Systems Engineer"
                     />
                     <button
                       type="button"
                       onClick={handleAddTitle}
-                      className="rounded-lg bg-zinc-800 px-3 py-2 text-zinc-200 hover:bg-zinc-700 font-medium"
+                      className="rounded-lg bg-[#F5F5F7] px-4 py-2 text-[#1D1D1F] hover:bg-[#E5E7EB] font-medium border border-[#E5E7EB] transition cursor-pointer"
                     >
                       Add
                     </button>
@@ -347,10 +347,10 @@ export function JobSearchLoopsView({
                     {formData.targetJobTitles.map((t, idx) => (
                       <span
                         key={idx}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-indigo-500/10 px-2.5 py-1 text-indigo-300 border border-indigo-500/20 font-medium"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/10 px-3 py-1 text-[#0071E3] border border-[#0071E3]/20 font-medium"
                       >
                         <span>{t}</span>
-                        <button onClick={() => handleRemoveTitle(t)} className="text-indigo-400 hover:text-white">
+                        <button onClick={() => handleRemoveTitle(t)} className="text-[#0071E3] hover:text-[#0066CC] font-bold">
                           ×
                         </button>
                       </span>
@@ -359,20 +359,20 @@ export function JobSearchLoopsView({
                 </div>
 
                 <div>
-                  <label className="text-zinc-400 block mb-1 font-medium">Target Locations (India & Tech Hubs)</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Target Locations (India & Tech Hubs)</label>
                   <div className="flex gap-2 mb-2">
                     <input
                       type="text"
                       value={newLocationInput}
                       onChange={(e) => setNewLocationInput(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddLocation())}
-                      className="flex-1 rounded-lg border border-white/[0.08] bg-[#161924] p-2 text-zinc-100 focus:border-indigo-500 focus:outline-none text-xs"
+                      className="flex-1 rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none text-xs transition"
                       placeholder="e.g. Bengaluru, Karnataka"
                     />
                     <button
                       type="button"
                       onClick={handleAddLocation}
-                      className="rounded-lg bg-zinc-800 px-3 py-2 text-zinc-200 hover:bg-zinc-700 font-medium"
+                      className="rounded-lg bg-[#F5F5F7] px-4 py-2 text-[#1D1D1F] hover:bg-[#E5E7EB] font-medium border border-[#E5E7EB] transition cursor-pointer"
                     >
                       Add
                     </button>
@@ -381,10 +381,10 @@ export function JobSearchLoopsView({
                     {formData.targetLocations.map((l, idx) => (
                       <span
                         key={idx}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-500/10 px-2.5 py-1 text-blue-300 border border-blue-500/20 font-medium"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1 text-[#1D1D1F] border border-[#E5E7EB] font-medium"
                       >
                         <span>{l}</span>
-                        <button onClick={() => handleRemoveLocation(l)} className="text-blue-400 hover:text-white">
+                        <button onClick={() => handleRemoveLocation(l)} className="text-[#6E6E73] hover:text-[#1D1D1F]">
                           ×
                         </button>
                       </span>
@@ -394,11 +394,11 @@ export function JobSearchLoopsView({
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="text-zinc-400 block mb-1 font-medium">Remote Work Policy</label>
+                    <label className="text-[#1D1D1F] block mb-1.5 font-medium">Remote Work Policy</label>
                     <select
                       value={formData.remotePreference}
                       onChange={(e) => setFormData({ ...formData, remotePreference: e.target.value })}
-                      className="w-full rounded-lg border border-white/[0.08] bg-[#161924] p-2 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     >
                       <option value="HYBRID_OR_REMOTE">Hybrid or Remote</option>
                       <option value="REMOTE_ONLY">Remote Only (India / Global)</option>
@@ -407,11 +407,11 @@ export function JobSearchLoopsView({
                   </div>
 
                   <div>
-                    <label className="text-zinc-400 block mb-1 font-medium">Experience Level</label>
+                    <label className="text-[#1D1D1F] block mb-1.5 font-medium">Experience Level</label>
                     <select
                       value={formData.experienceLevel}
                       onChange={(e) => setFormData({ ...formData, experienceLevel: e.target.value })}
-                      className="w-full rounded-lg border border-white/[0.08] bg-[#161924] p-2 text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     >
                       <option value="ENTRY_MID">Entry to Mid-Level (1-4 yrs)</option>
                       <option value="SENIOR_STAFF">Senior to Staff (5-10 yrs)</option>
@@ -420,8 +420,8 @@ export function JobSearchLoopsView({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3 text-[11px] text-zinc-300 flex items-center gap-2.5">
-                  <Globe size={16} className="text-indigo-400 shrink-0" />
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3 text-[11px] text-[#1D1D1F] flex items-center gap-2.5">
+                  <Globe size={16} className="text-[#0071E3] shrink-0" />
                   <span>
                     <strong>Review source eligibility:</strong> Location and work authorization details depend on job source data and should be verified before applying.
                   </span>
@@ -432,7 +432,7 @@ export function JobSearchLoopsView({
             {/* STEP 2: Resume / Candidate Profile Selection */}
             {activeStep === 2 && (
               <div className="space-y-4 text-xs">
-                <label className="text-zinc-400 block font-medium">Select Master CV to attach to this loop:</label>
+                <label className="text-[#1D1D1F] block font-medium">Select Master CV to attach to this loop:</label>
                 <div className="space-y-2.5">
                   {activeResumes.map((res) => (
                     <div
@@ -440,22 +440,22 @@ export function JobSearchLoopsView({
                       onClick={() => setFormData({ ...formData, resumeId: res.id })}
                       className={`flex items-center justify-between rounded-xl border p-3.5 cursor-pointer transition-all ${
                         formData.resumeId === res.id
-                          ? "border-indigo-500/50 bg-indigo-500/10 ring-1 ring-indigo-500/30"
-                          : "border-white/[0.08] bg-[#161924] hover:border-white/[0.15]"
+                          ? "border-[#0071E3] bg-[#0071E3]/5 ring-1 ring-[#0071E3]/30"
+                          : "border-[#E5E7EB] bg-white hover:border-[#D1D5DB]"
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <FileText size={18} className="text-indigo-400" />
+                        <FileText size={18} className="text-[#0071E3]" />
                         <div>
-                          <h4 className="font-semibold text-zinc-100">{res.name}</h4>
-                          <span className="text-[11px] text-zinc-400">
+                          <h4 className="font-semibold text-[#1D1D1F]">{res.name}</h4>
+                          <span className="text-[11px] text-[#6E6E73]">
                             {res.roleFocus} &middot; {res.topSkills.length} competencies indexed
                           </span>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
                         {res.atsScore && (
-                          <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-400 border border-emerald-500/20">
+                          <span className="rounded-full bg-[#34C759]/10 px-2.5 py-0.5 font-mono text-[10px] text-[#248A3D] border border-[#34C759]/20 font-semibold">
                             {res.atsScore}% ATS Ready
                           </span>
                         )}
@@ -463,7 +463,7 @@ export function JobSearchLoopsView({
                           type="radio"
                           checked={formData.resumeId === res.id}
                           onChange={() => setFormData({ ...formData, resumeId: res.id })}
-                          className="accent-indigo-500"
+                          className="accent-[#0071E3]"
                         />
                       </div>
                     </div>
@@ -471,22 +471,22 @@ export function JobSearchLoopsView({
                 </div>
 
                 {/* Candidate Profile & ATS Autofill Vault Status */}
-                <div className="rounded-xl border border-white/[0.08] bg-[#161924] p-4 space-y-3">
-                  <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-2">
                     <div className="flex items-center gap-2">
-                      <ShieldCheck size={16} className="text-emerald-400" />
-                      <span className="font-semibold text-zinc-100">Candidate Vault Completeness</span>
+                      <ShieldCheck size={16} className="text-[#34C759]" />
+                      <span className="font-semibold text-[#1D1D1F]">Candidate Vault Completeness</span>
                     </div>
                     {((profile?.institution || (profile?.educations && profile.educations.length > 0)) &&
                       (profile?.currentCompany || (profile?.experiences && profile.experiences.length > 0))) ? (
-                      <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                      <span className="text-[10px] font-mono text-[#248A3D] bg-[#34C759]/10 px-2.5 py-0.5 rounded-full border border-[#34C759]/20 font-semibold">
                         ✓ 100% Loop Ready (No Checkpoints)
                       </span>
                     ) : (
                       <button
                         type="button"
                         onClick={onOpenPreApplyModal}
-                        className="text-[10px] font-medium text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 transition cursor-pointer"
+                        className="text-[10px] font-medium text-[#C97700] bg-[#FF9500]/10 hover:bg-[#FF9500]/20 px-2.5 py-0.5 rounded-full border border-[#FF9500]/30 transition cursor-pointer"
                       >
                         ⚠️ Action Required: Complete Vault
                       </button>
@@ -494,47 +494,47 @@ export function JobSearchLoopsView({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/[0.04]">
-                      <span className="text-zinc-400 block text-[10px] uppercase font-mono">Candidate Identity</span>
-                      <strong className="text-zinc-200 block truncate">{activeProfile.fullName}</strong>
-                      <span className="text-zinc-400 text-[10px]">{activeProfile.email}</span>
+                    <div className="rounded-lg bg-white p-2.5 border border-[#E5E7EB]">
+                      <span className="text-[#6E6E73] block text-[10px] uppercase font-mono">Candidate Identity</span>
+                      <strong className="text-[#1D1D1F] block truncate">{activeProfile.fullName}</strong>
+                      <span className="text-[#6E6E73] text-[10px]">{activeProfile.email}</span>
                     </div>
 
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/[0.04]">
-                      <span className="text-zinc-400 block text-[10px] uppercase font-mono">Education History</span>
+                    <div className="rounded-lg bg-white p-2.5 border border-[#E5E7EB]">
+                      <span className="text-[#6E6E73] block text-[10px] uppercase font-mono">Education History</span>
                       {profile?.institution || (profile?.educations && profile.educations.length > 0) ? (
                         <>
-                          <strong className="text-emerald-300 block truncate">
+                          <strong className="text-[#248A3D] block truncate">
                             {profile.institution || profile.educations?.[0]?.institution}
                           </strong>
-                          <span className="text-zinc-400 text-[10px] truncate block">
+                          <span className="text-[#6E6E73] text-[10px] truncate block">
                             {profile.highestDegree || profile.educations?.[0]?.degree || "B.Tech / Degree"}
                           </span>
                         </>
                       ) : (
-                        <span className="text-amber-400 font-medium">Missing — Required before applying</span>
+                        <span className="text-[#C97700] font-medium">Missing — Required before applying</span>
                       )}
                     </div>
 
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/[0.04]">
-                      <span className="text-zinc-400 block text-[10px] uppercase font-mono">Work Experience</span>
+                    <div className="rounded-lg bg-white p-2.5 border border-[#E5E7EB]">
+                      <span className="text-[#6E6E73] block text-[10px] uppercase font-mono">Work Experience</span>
                       {profile?.currentCompany || (profile?.experiences && profile.experiences.length > 0) ? (
                         <>
-                          <strong className="text-emerald-300 block truncate">
+                          <strong className="text-[#248A3D] block truncate">
                             {profile.currentCompany || profile.experiences?.[0]?.company}
                           </strong>
-                          <span className="text-zinc-400 text-[10px] truncate block">
+                          <span className="text-[#6E6E73] text-[10px] truncate block">
                             {profile.currentTitle || profile.experiences?.[0]?.title || "Software Engineer"}
                           </span>
                         </>
                       ) : (
-                        <span className="text-amber-400 font-medium">Missing — Required before applying</span>
+                        <span className="text-[#C97700] font-medium">Missing — Required before applying</span>
                       )}
                     </div>
 
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/[0.04] flex flex-col justify-between">
-                      <span className="text-zinc-400 block text-[10px] uppercase font-mono">Loop Autonomy</span>
-                      <p className="text-[10px] text-zinc-400">
+                    <div className="rounded-lg bg-white p-2.5 border border-[#E5E7EB] flex flex-col justify-between">
+                      <span className="text-[#6E6E73] block text-[10px] uppercase font-mono">Loop Autonomy</span>
+                      <p className="text-[10px] text-[#6E6E73]">
                         Zero checkpoint interruptions: all ATS employer fields resolve automatically from this vault.
                       </p>
                     </div>
@@ -545,7 +545,7 @@ export function JobSearchLoopsView({
                       <button
                         type="button"
                         onClick={onOpenPreApplyModal}
-                        className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline inline-flex items-center gap-1"
+                        className="text-[11px] text-[#0071E3] hover:text-[#0066CC] font-medium underline inline-flex items-center gap-1 cursor-pointer"
                       >
                         Edit or Update Candidate Vault Details ↗
                       </button>
@@ -559,10 +559,10 @@ export function JobSearchLoopsView({
             {activeStep === 3 && (
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-white/[0.08] bg-[#161924] p-3.5 space-y-2">
+                  <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-zinc-200">Daily Apply Limit</span>
-                      <span className="font-mono text-indigo-400 font-bold">{formData.dailyApplicationLimit} / day</span>
+                      <span className="font-semibold text-[#1D1D1F]">Daily Apply Limit</span>
+                      <span className="font-mono text-[#0071E3] font-bold">{formData.dailyApplicationLimit} / day</span>
                     </div>
                     <input
                       type="range"
@@ -570,15 +570,15 @@ export function JobSearchLoopsView({
                       max="25"
                       value={formData.dailyApplicationLimit}
                       onChange={(e) => setFormData({ ...formData, dailyApplicationLimit: Number(e.target.value) })}
-                      className="w-full accent-indigo-500"
+                      className="w-full accent-[#0071E3]"
                     />
-                    <span className="text-[10px] text-zinc-500">Target applications per day</span>
+                    <span className="text-[10px] text-[#6E6E73]">Target applications per day</span>
                   </div>
 
-                  <div className="rounded-xl border border-white/[0.08] bg-[#161924] p-3.5 space-y-2">
+                  <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-zinc-200">Daily Discovery Cap</span>
-                      <span className="font-mono text-indigo-400 font-bold">{formData.dailyDiscoveryLimit} jobs</span>
+                      <span className="font-semibold text-[#1D1D1F]">Daily Discovery Cap</span>
+                      <span className="font-mono text-[#0071E3] font-bold">{formData.dailyDiscoveryLimit} jobs</span>
                     </div>
                     <input
                       type="range"
@@ -587,17 +587,17 @@ export function JobSearchLoopsView({
                       step="10"
                       value={formData.dailyDiscoveryLimit}
                       onChange={(e) => setFormData({ ...formData, dailyDiscoveryLimit: Number(e.target.value) })}
-                      className="w-full accent-indigo-500"
+                      className="w-full accent-[#0071E3]"
                     />
-                    <span className="text-[10px] text-zinc-500">Scraped from Greenhouse, Lever, Ashby</span>
+                    <span className="text-[10px] text-[#6E6E73]">Scraped from Greenhouse, Lever, Ashby</span>
                   </div>
                 </div>
 
                 <div className="space-y-2.5 pt-2">
-                  <label className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#161924] p-3 cursor-pointer">
+                  <label className="flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 cursor-pointer">
                     <div>
-                      <span className="font-semibold text-zinc-100 block">Autonomous Auto-Apply</span>
-                      <span className="text-[11px] text-zinc-400">
+                      <span className="font-semibold text-[#1D1D1F] block">Autonomous Auto-Apply</span>
+                      <span className="text-[11px] text-[#6E6E73]">
                         Automatically dispatch matching jobs to Playwright automation queue.
                       </span>
                     </div>
@@ -605,10 +605,9 @@ export function JobSearchLoopsView({
                       type="checkbox"
                       checked={formData.autoApplyEnabled}
                       onChange={(e) => setFormData({ ...formData, autoApplyEnabled: e.target.checked })}
-                      className="h-4 w-4 rounded accent-indigo-500"
+                      className="h-4 w-4 rounded accent-[#0071E3]"
                     />
                   </label>
-
                 </div>
               </div>
             )}
@@ -616,34 +615,34 @@ export function JobSearchLoopsView({
             {/* STEP 4: Review */}
             {activeStep === 4 && (
               <div className="space-y-4 text-xs">
-                <div className="rounded-xl border border-white/[0.08] bg-[#161924] p-4 space-y-3">
-                  <h4 className="font-semibold text-zinc-100 text-sm">{formData.name}</h4>
-                  <div className="grid grid-cols-2 gap-3 text-[11px] border-t border-white/[0.06] pt-3">
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-3">
+                  <h4 className="font-semibold text-[#1D1D1F] text-sm">{formData.name}</h4>
+                  <div className="grid grid-cols-2 gap-3 text-[11px] border-t border-[#E5E7EB] pt-3">
                     <div>
-                      <span className="text-zinc-500 block font-mono">TARGET TITLES</span>
-                      <span className="text-zinc-200 font-medium">{formData.targetJobTitles.join(", ")}</span>
+                      <span className="text-[#6E6E73] block font-mono">TARGET TITLES</span>
+                      <span className="text-[#1D1D1F] font-medium">{formData.targetJobTitles.join(", ")}</span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block font-mono">LOCATIONS</span>
-                      <span className="text-zinc-200 font-medium">{formData.targetLocations.join(", ")}</span>
+                      <span className="text-[#6E6E73] block font-mono">LOCATIONS</span>
+                      <span className="text-[#1D1D1F] font-medium">{formData.targetLocations.join(", ")}</span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block font-mono">ATTACHED CV</span>
-                      <span className="text-zinc-200 font-medium">
+                      <span className="text-[#6E6E73] block font-mono">ATTACHED CV</span>
+                      <span className="text-[#1D1D1F] font-medium">
                         {activeResumes.find((r) => r.id === formData.resumeId)?.name || activeResumes[0]?.name || "Primary CV"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block font-mono">AUTOMATION QUOTA</span>
-                      <span className="text-indigo-400 font-medium">
+                      <span className="text-[#6E6E73] block font-mono">AUTOMATION QUOTA</span>
+                      <span className="text-[#0071E3] font-medium">
                         {formData.dailyApplicationLimit} applies / day &middot; {formData.dailyDiscoveryLimit} discoveries
                       </span>
                     </div>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3.5 text-xs text-zinc-300 flex items-center gap-2.5">
-                  <AlertTriangle size={16} className="text-amber-400 shrink-0" />
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 text-xs text-[#1D1D1F] flex items-center gap-2.5">
+                  <AlertTriangle size={16} className="text-[#FF9500] shrink-0" />
                   <span>
                     <strong>Backend verification required:</strong> Save this loop to PostgreSQL, then verify database and provider configuration before enabling it.
                   </span>
@@ -654,12 +653,12 @@ export function JobSearchLoopsView({
             {/* STEP 5: Activate */}
             {activeStep === 5 && (
               <div className="space-y-4 text-center py-4">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#0071E3]/10 text-[#0071E3]">
                   <Zap size={24} />
                 </div>
                 <div>
-                  <h3 className="text-base font-semibold text-zinc-100">Activate Autonomous Loop</h3>
-                  <p className="text-xs text-zinc-400 max-w-md mx-auto mt-1">
+                  <h3 className="text-base font-semibold text-[#1D1D1F]">Activate Autonomous Loop</h3>
+                  <p className="text-xs text-[#6E6E73] max-w-md mx-auto mt-1">
                     Your loop will be saved to PostgreSQL and queued for continuous ATS ingestion and submission.
                   </p>
                 </div>
@@ -667,12 +666,12 @@ export function JobSearchLoopsView({
             )}
 
             {/* Stepper Navigation Buttons */}
-            <div className="flex items-center justify-between border-t border-white/[0.08] pt-4">
+            <div className="flex items-center justify-between border-t border-[#E5E7EB] pt-4">
               <button
                 type="button"
                 onClick={() => setActiveStep((prev) => Math.max(1, prev - 1) as any)}
                 disabled={activeStep === 1}
-                className="rounded-lg bg-zinc-800 px-4 py-2 text-xs font-semibold text-zinc-300 hover:bg-zinc-700 disabled:opacity-40"
+                className="rounded-full bg-[#F5F5F7] px-5 py-2.5 text-xs font-semibold text-[#1D1D1F] hover:bg-[#E5E7EB] disabled:opacity-40 border border-[#E5E7EB] transition cursor-pointer"
               >
                 Back
               </button>
@@ -681,7 +680,7 @@ export function JobSearchLoopsView({
                 <button
                   type="button"
                   onClick={() => setActiveStep((prev) => Math.min(5, prev + 1) as any)}
-                  className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 shadow-glow-blue"
+                  className="rounded-full bg-[#0071E3] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
                 >
                   Continue
                 </button>
@@ -689,7 +688,7 @@ export function JobSearchLoopsView({
                 <button
                   type="button"
                   onClick={handleCreateLoop}
-                  className="rounded-lg bg-emerald-600 px-6 py-2 text-xs font-semibold text-white hover:bg-emerald-500 shadow-glow-blue"
+                  className="rounded-full bg-[#0071E3] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
                 >
                   Confirm & Launch Loop
                 </button>
@@ -702,24 +701,24 @@ export function JobSearchLoopsView({
       {/* LOOPS LIST VIEW */}
       {isLoading ? (
         <div className="flex h-64 items-center justify-center">
-          <RefreshCw size={24} className="animate-spin text-indigo-400" />
+          <RefreshCw size={24} className="animate-spin text-[#0071E3]" />
         </div>
       ) : loops.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#10121a] p-12 text-center space-y-4 shadow-card-dark">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-[#E5E7EB] bg-white p-12 text-center space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#0071E3]/10 text-[#0071E3]">
             <Compass size={24} />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-zinc-100">No Job Search Loops Active</h3>
-            <p className="text-xs text-zinc-400 max-w-sm mt-1">
+            <h3 className="text-base font-semibold text-[#1D1D1F]">No Job Search Loops Active</h3>
+            <p className="text-xs text-[#6E6E73] max-w-sm mt-1">
               Create your first autonomous search loop to continuously crawl ATS boards and apply at scale.
             </p>
           </div>
           <button
             onClick={() => setIsCreating(true)}
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 shadow-glow-blue"
+            className="flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
           >
-            <Plus size={14} />
+            <Plus size={15} />
             <span>Create First Search Loop</span>
           </button>
         </div>
@@ -728,14 +727,14 @@ export function JobSearchLoopsView({
           {loops.map((loop) => (
             <div
               key={loop.id}
-              className="rounded-2xl border border-white/[0.08] bg-[#10121a] p-5 shadow-card-dark space-y-4 flex flex-col justify-between"
+              className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-[0_2px_8px_rgba(0,0,0,0.04)] space-y-4 flex flex-col justify-between hover:border-[#0071E3]/40 transition"
             >
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-semibold text-zinc-100 leading-snug">{loop.name}</h3>
-                    <span className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
-                      <Clock size={12} className="text-zinc-500" />
+                    <h3 className="text-base font-semibold text-[#1D1D1F] leading-snug">{loop.name}</h3>
+                    <span className="text-[11px] text-[#6E6E73] flex items-center gap-1.5 mt-0.5">
+                      <Clock size={12} className="text-[#6E6E73]" />
                       <span>
                         Created {new Date(loop.createdAt).toLocaleDateString()} &middot;{" "}
                         {loop.lastRunAt ? `Last run ${new Date(loop.lastRunAt).toLocaleTimeString()}` : "Not run yet"}
@@ -744,10 +743,10 @@ export function JobSearchLoopsView({
                   </div>
 
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-mono font-semibold border ${
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
                       loop.status === "ACTIVE"
-                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                        : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                        ? "bg-[#34C759]/10 text-[#248A3D] border-[#34C759]/25"
+                        : "bg-[#FF9500]/10 text-[#C97700] border-[#FF9500]/25"
                     }`}
                   >
                     {loop.status}
@@ -755,64 +754,64 @@ export function JobSearchLoopsView({
                 </div>
 
                 {/* Target Titles & Locations Badges */}
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex flex-wrap gap-1">
+                <div className="space-y-2 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
                     {loop.targetJobTitles.map((t, idx) => (
                       <span
                         key={idx}
-                        className="rounded bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-300 font-medium border border-indigo-500/20"
+                        className="rounded-full bg-[#F5F5F7] px-3 py-1 text-[11px] text-[#1D1D1F] font-medium border border-[#E5E7EB]"
                       >
                         {t}
                       </span>
                     ))}
                   </div>
 
-                  <div className="flex flex-wrap gap-1 text-[11px] text-zinc-400">
-                    <span className="text-zinc-500">Locations:</span>
+                  <div className="flex flex-wrap gap-1 text-[11px] text-[#6E6E73]">
+                    <span className="text-[#1D1D1F] font-medium">Locations:</span>
                     <span>{loop.targetLocations.join(", ") || "Any location"}</span>
                   </div>
                 </div>
 
                 {/* Real-time Computed Metrics Grid */}
-                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/[0.06] text-center">
-                  <div className="rounded-lg bg-[#161924] p-2">
-                    <span className="font-mono text-sm font-bold text-zinc-100">
+                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#E5E7EB] text-center">
+                  <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
+                    <span className="font-mono text-sm font-bold text-[#1D1D1F]">
                       {loop.realtimeStats?.appliedCount ?? loop.appliedCount}
                     </span>
-                    <span className="block text-[9px] text-zinc-500 uppercase">Applied</span>
+                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">Applied</span>
                   </div>
-                  <div className="rounded-lg bg-[#161924] p-2">
-                    <span className="font-mono text-sm font-bold text-blue-400">
+                  <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
+                    <span className="font-mono text-sm font-bold text-[#0071E3]">
                       {loop.realtimeStats?.inProgressCount ?? 0}
                     </span>
-                    <span className="block text-[9px] text-zinc-500 uppercase">In Progress</span>
+                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">In Progress</span>
                   </div>
-                  <div className="rounded-lg bg-[#161924] p-2">
-                    <span className="font-mono text-sm font-bold text-amber-400">
+                  <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
+                    <span className="font-mono text-sm font-bold text-[#C97700]">
                       {loop.realtimeStats?.waitingUserCount ?? 0}
                     </span>
-                    <span className="block text-[9px] text-zinc-500 uppercase">Review Gate</span>
+                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">Review Gate</span>
                   </div>
-                  <div className="rounded-lg bg-[#161924] p-2">
-                    <span className="font-mono text-sm font-bold text-emerald-400">
+                  <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
+                    <span className="font-mono text-sm font-bold text-[#248A3D]">
                       {loop.realtimeStats?.interviewCount ?? loop.interviewCount}
                     </span>
-                    <span className="block text-[9px] text-zinc-500 uppercase">Interviews</span>
+                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">Interviews</span>
                   </div>
                 </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-between pt-3 border-t border-white/[0.06] text-xs">
+              <div className="flex items-center justify-between pt-3 border-t border-[#E5E7EB] text-xs">
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => handleRunLoop(loop.id)}
                     disabled={runningLoopId === loop.id}
-                    className="flex items-center gap-1.5 rounded-lg bg-indigo-600/20 border border-indigo-500/30 px-3 py-1.5 font-semibold text-indigo-300 hover:bg-indigo-600/30 transition-all disabled:opacity-50"
+                    className="flex items-center gap-1.5 rounded-full bg-[#0071E3]/10 border border-[#0071E3]/25 px-4 py-1.5 font-semibold text-[#0071E3] hover:bg-[#0071E3]/20 transition-all disabled:opacity-50 cursor-pointer"
                   >
                     {runningLoopId === loop.id ? (
                       <>
-                        <RefreshCw size={13} className="animate-spin text-indigo-400" />
+                        <RefreshCw size={13} className="animate-spin text-[#0071E3]" />
                         <span>Running Loop...</span>
                       </>
                     ) : (
@@ -825,7 +824,7 @@ export function JobSearchLoopsView({
 
                   <button
                     onClick={() => handleToggleStatus(loop)}
-                    className="rounded-lg bg-[#161924] px-3 py-1.5 text-zinc-300 hover:bg-[#1e2333] border border-white/[0.06]"
+                    className="rounded-full bg-[#F5F5F7] px-4 py-1.5 text-[#1D1D1F] hover:bg-[#E5E7EB] border border-[#E5E7EB] font-medium transition cursor-pointer"
                   >
                     {loop.status === "ACTIVE" ? "Pause" : "Resume"}
                   </button>
@@ -833,10 +832,10 @@ export function JobSearchLoopsView({
 
                 <button
                   onClick={() => handleDeleteLoop(loop.id)}
-                  className="p-1.5 text-zinc-500 hover:text-rose-400 transition-colors"
+                  className="p-2 text-[#6E6E73] hover:text-[#D93025] hover:bg-[#D93025]/10 rounded-full transition cursor-pointer"
                   title="Delete Loop"
                 >
-                  <Trash size={14} />
+                  <Trash size={15} />
                 </button>
               </div>
             </div>
@@ -846,3 +845,5 @@ export function JobSearchLoopsView({
     </div>
   );
 }
+
+export default JobSearchLoopsView;

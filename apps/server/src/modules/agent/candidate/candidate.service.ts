@@ -9,56 +9,11 @@ class CandidateService {
     userId: string,
     resumeId?: string,
   ): Promise<CandidateContext> {
-    let profile = await profileService.getProfile(userId);
+    const profile = await profileService.getProfile(userId);
     const { prisma } = await import("@jobpilot/database");
     const user = await prisma.user.findUnique({
       where: { id: userId },
     });
-
-    if (!profile) {
-      try {
-        const firstName = "Rudra";
-        const lastName = "Bhungaliya";
-
-        profile = await prisma.profile.create({
-          data: {
-            userId,
-            firstName,
-            lastName,
-            email: user?.email || "rudrabhungaliya@gmail.com",
-            phone: "+91 9876543210",
-            city: "Bengaluru",
-            country: "India",
-            currentTitle: "Senior Full Stack Engineer",
-            currentCompany: "Tech Systems",
-            yearsOfExperience: 5,
-            skills: {
-              create: [
-                { name: "TypeScript" },
-                { name: "React" },
-                { name: "Next.js" },
-                { name: "Node.js" },
-                { name: "PostgreSQL" },
-                { name: "AWS" },
-                { name: "Docker" },
-              ],
-            },
-          },
-          include: {
-            skills: true,
-            experiences: true,
-            educations: true,
-            languages: true,
-            certifications: true,
-            profileProjects: true,
-            profileLinks: true,
-            resumes: true,
-          },
-        });
-      } catch (err) {
-        profile = await profileService.getProfile(userId);
-      }
-    }
 
     let resume = resumeId ? await resumeService.getResume(resumeId).catch(() => null) : null;
     if (!resume) {

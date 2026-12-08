@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import webScraperSource, { isCanonicalJobUrl } from "../../sources/web-scraper.source.js";
 import candidateTool from "../candidate/candidate.tool.js";
-import applicationRepository from "../../application/application.repository.js";
+import { persistAndDeduplicateAgentJobs } from "../tools/job-persistence.helper.js";
 import logger from "../../../core/logger/logger.js";
 import type { AgentStateType, AgentStateUpdate } from "../graph/state.js";
 import type { AgentJob } from "../agent.types.js";
@@ -125,15 +125,8 @@ export class ScrapeNode {
             }
         }
 
-        // 3. Filter out jobs where user already has a SUBMITTED or APPLIED application
-        const filtered = await Promise.all(
-            scrapedJobs.map(async (job) => {
-                const existing = await applicationRepository.findByUserAndJob(state.userId, job.id);
-                return existing && (existing.status === "SUBMITTED" || existing.status === "APPLIED") ? null : job;
-            }),
-        );
-
-        const validScrapedJobs = filtered.filter((j): j is NonNullable<typeof j> => j !== null);
+        // 3. Filter out jobs where user already has a SUBMITTED or APPLIED application and persist valid jobs
+        const validScrapedJobs = await persistAndDeduplicateAgentJobs(state.userId, scrapedJobs);
         const mergedJobs = [...(state.jobs || []), ...validScrapedJobs];
 
         const companiesList = Array.from(new Set(validScrapedJobs.map((j) => j.company))).slice(0, 6).join(", ");

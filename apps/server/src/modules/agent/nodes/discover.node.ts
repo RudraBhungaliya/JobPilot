@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import searchTool from "../tools/search.tool.js";
 import candidateTool from "../candidate/candidate.tool.js";
-import applicationRepository from "../../application/application.repository.js";
+import { persistAndDeduplicateAgentJobs } from "../tools/job-persistence.helper.js";
 
 import type { AgentStateType, AgentStateUpdate } from "../graph/state.js";
 
@@ -100,13 +100,8 @@ class DiscoverNode {
             }
         }
 
-        // 3. Filter out jobs the user already has a SUBMITTED application for
-        const filtered = await Promise.all(allJobs.map(async (job) => {
-            const existing = await applicationRepository.findByUserAndJob(state.userId, job.id);
-            return existing && existing.status === "SUBMITTED" ? null : job;
-        }));
-
-        const jobs = filtered.filter((j): j is NonNullable<typeof j> => j !== null);
+        // 3. Filter out already-submitted jobs and persist discovered openings in DB
+        const jobs = await persistAndDeduplicateAgentJobs(state.userId, allJobs);
 
         return {
             jobs,

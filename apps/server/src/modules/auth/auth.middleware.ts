@@ -104,6 +104,10 @@ export async function optionalAuthMiddleware(
         }
     }
 
+    if (process.env.NODE_ENV === "production") {
+        return next();
+    }
+
     const devUserId = (req.headers["x-user-id"] as string) || "usr_dev_candidate_default";
     req.user = {
         id: devUserId,

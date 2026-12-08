@@ -98,65 +98,29 @@ export default function CheckpointPage() {
               setSubmittedSuccess(true);
               setConfirmationCode(app.confirmationCode || null);
             }
-            if (!loadedProfile && app.profile) {
-              loadedProfile = app.profile;
-              setProfile(app.profile);
-            }
-            initAnswers(app, loadedProfile);
-            setLoading(false);
-            return;
+          } else {
+            setNotFound(true);
           }
+        } else {
+          setNotFound(true);
         }
-
-        setNotFound(true);
       } catch (err: any) {
-        console.error("Error loading checkpoint:", err);
-        setErrorMessage(err.message || "Failed to load checkpoint data");
+        console.error("Failed to load checkpoint application:", err);
+        setErrorMessage(err.message || "Unable to retrieve application data.");
         setNotFound(true);
       } finally {
         setLoading(false);
       }
     }
 
-    function initAnswers(app: any, prof?: any) {
-      const initial: Record<string, string> = {};
-      const candidateEdu = prof?.educations?.[0]
-        ? `${prof.educations[0].institution}${prof.educations[0].degree ? `, ${prof.educations[0].degree}` : ""}`
-        : "";
-      const candidateExp = prof?.experiences?.[0]
-        ? `${prof.experiences[0].title || "Software Engineer"} at ${prof.experiences[0].company || ""}`
-        : "";
-
-      if (app.questions && Array.isArray(app.questions)) {
-        for (const q of app.questions) {
-          const key = q.id || q.field || q.selector || q.label;
-          let val = q.userEditedValue || q.aiProposedValue || "";
-          if (!val) {
-            const labelLower = (q.label || key).toLowerCase();
-            if (labelLower.includes("education")) val = candidateEdu;
-            else if (labelLower.includes("experience")) val = candidateExp;
-          }
-          initial[key] = val;
-        }
-      } else if (app.humanActions?.[0]?.requiredFields && Array.isArray(app.humanActions[0].requiredFields)) {
-        for (const f of app.humanActions[0].requiredFields) {
-          const fLower = f.toLowerCase();
-          if (fLower.includes("education")) initial[f] = candidateEdu;
-          else if (fLower.includes("experience")) initial[f] = candidateExp;
-          else initial[f] = "";
-        }
-      }
-      setAnswers(initial);
-    }
-
     if (applicationId) {
       loadData();
     }
-  }, [applicationId]);
+  }, [applicationId, token]);
 
   const handleResolveAndDirectSubmit = async () => {
     if (!approvedSubmit) {
-      setErrorMessage("Please confirm the authorization agreement before submitting.");
+      setErrorMessage("Please confirm the final authorization agreement before submitting.");
       return;
     }
 
@@ -164,37 +128,29 @@ export default function CheckpointPage() {
     setErrorMessage(null);
 
     try {
-      const payload = {
-        answers: {
-          ...answers,
-          security_checkpoint_verified: captchaVerified,
-          otp_code: otpCode,
-          pre_submission_approval: true,
-          resolvedAt: new Date().toISOString(),
-        },
-        metadata: {
-          checkpoint: "RESOLVED",
-          source: "CHECKPOINT_PAGE",
-          pre_submission_approval: true,
-        },
-      };
-
-      const resolveEndpoint = token
+      const endpoint = token
         ? `/api/v1/applications/${applicationId}/resolve-checkpoint?token=${encodeURIComponent(token)}`
         : `/api/v1/applications/${applicationId}/resolve-checkpoint`;
 
-      const res = await fetch(resolveEndpoint, {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(token ? { "X-Checkpoint-Token": token } : {}),
         },
-        body: JSON.stringify({ ...payload, token }),
+        body: JSON.stringify({
+          captchaVerified,
+          otpCode: otpCode.trim() || undefined,
+          answers,
+          approved: true,
+          action: "DIRECT_SUBMIT",
+          directSubmit: true,
+        }),
       });
 
       if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.message || `Failed to resolve checkpoint (status ${res.status})`);
+        const errorJson = await res.json().catch(() => ({}));
+        throw new Error(errorJson.message || `Failed to submit application: ${res.statusText}`);
       }
 
       const resData = await res.json().catch(() => ({}));
@@ -248,15 +204,41 @@ export default function CheckpointPage() {
         setConfirmationCode(conf);
         setSubmittedSuccess(true);
         setResumedSuccess(false);
-        if (appData) {
+        if (resData.data) {
+          setAppData(resData.data);
+        } else if (appData) {
           setAppData({ ...appData, status: returnedStatus, confirmationCode: conf });
         }
+      } else if (returnedStatus === "FAILED") {
+        setSubmittedSuccess(false);
+        setResumedSuccess(false);
+        if (resData.data) {
+          setAppData(resData.data);
+        }
+        setErrorMessage(
+          resData.data?.failureReason ||
+            resData.message ||
+            "Submission failed on the employer portal. Review the details and retry."
+        );
+      } else if (returnedStatus === "WAITING_FOR_USER") {
+        setSubmittedSuccess(false);
+        setResumedSuccess(false);
+        if (resData.data) {
+          setAppData(resData.data);
+        }
+        setAnswers({});
+        setErrorMessage(
+          resData.data?.failureReason ||
+            "Additional verification or information is required before final submission."
+        );
       } else {
         setConfirmationCode(conf);
         setSubmittedSuccess(false);
         setResumedSuccess(true);
         setResumedMessage(resData.message || "Verification checkpoint resolved. Application resumed and queued for automated submission.");
-        if (appData) {
+        if (resData.data) {
+          setAppData(resData.data);
+        } else if (appData) {
           setAppData({ ...appData, status: returnedStatus || "RESUMED", confirmationCode: conf });
         }
       }
@@ -270,11 +252,11 @@ export default function CheckpointPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col items-center justify-center p-6 space-y-4">
-        <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin" />
+      <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] flex flex-col items-center justify-center p-6 space-y-4">
+        <RefreshCw className="w-8 h-8 text-[#0071E3] animate-spin" />
         <div className="text-center space-y-1">
-          <h2 className="text-sm font-semibold text-white tracking-tight">Retrieving Application Checkpoint...</h2>
-          <p className="text-xs text-slate-400 font-mono">Loading paused session #{applicationId.slice(0, 10)}</p>
+          <h2 className="text-base font-semibold text-[#1D1D1F] tracking-tight">Retrieving Application Checkpoint...</h2>
+          <p className="text-xs text-[#6E6E73] font-mono">Loading paused session #{applicationId.slice(0, 10)}</p>
         </div>
       </div>
     );
@@ -282,17 +264,17 @@ export default function CheckpointPage() {
 
   if (notFound || !appData) {
     return (
-      <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col items-center justify-center p-6 space-y-5">
-        <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shadow-md">
+      <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] flex flex-col items-center justify-center p-6 space-y-5">
+        <div className="w-12 h-12 rounded-full bg-[#FF9500]/10 border border-[#FF9500]/25 flex items-center justify-center text-[#FF9500]">
           <AlertTriangle className="w-6 h-6" />
         </div>
         <div className="text-center space-y-2 max-w-md">
-          <h1 className="text-base font-bold text-white">Application Checkpoint Unavailable</h1>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Application <code className="font-mono text-amber-300">#{applicationId}</code> was not found or has already finished processing.
+          <h1 className="text-lg font-bold text-[#1D1D1F]">Application Checkpoint Unavailable</h1>
+          <p className="text-xs text-[#6E6E73] leading-relaxed">
+            Application <code className="font-mono text-[#0071E3]">#{applicationId}</code> was not found or has already finished processing.
           </p>
           {errorMessage && (
-            <p className="text-xs text-rose-400 font-mono mt-2 bg-rose-500/10 p-2 rounded-lg border border-rose-500/20">
+            <p className="text-xs text-[#D93025] font-mono mt-2 bg-[#D93025]/10 p-3 rounded-xl border border-[#D93025]/20">
               {errorMessage}
             </p>
           )}
@@ -300,14 +282,14 @@ export default function CheckpointPage() {
         <div className="flex items-center gap-3 pt-2">
           <Link
             href="/?tab=pipeline"
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 transition shadow-sm"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] transition shadow-none cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Application Pipeline</span>
           </Link>
           <Link
             href="/"
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] transition"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium text-[#1D1D1F] hover:bg-[#E5E7EB] bg-white border border-[#E5E7EB] transition cursor-pointer"
           >
             <span>Dashboard</span>
           </Link>
@@ -355,28 +337,28 @@ export default function CheckpointPage() {
     : `${profile?.currentTitle || "Software Engineer"} @ ${profile?.currentCompany || "Tech Co"}`;
 
   return (
-    <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] flex flex-col font-sans">
       {/* Top Header */}
-      <header className="border-b border-slate-800 bg-[#0e1320]/90 backdrop-blur-md sticky top-0 z-40 px-6 py-3">
+      <header className="border-b border-[#E5E7EB] bg-white/80 backdrop-blur-md sticky top-0 z-40 px-6 py-3.5">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Link
               href="/?tab=pipeline"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800/60 hover:bg-slate-700/60 border border-slate-700/60 transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium text-[#1D1D1F] hover:bg-[#F5F5F7] border border-[#E5E7EB] transition cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 text-[#6E6E73]" />
               <span>Back to Pipeline</span>
             </Link>
-            <span className="text-slate-600">/</span>
+            <span className="text-[#E5E7EB]">/</span>
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs text-slate-400">Ref: #{applicationId.slice(0, 8)}</span>
+              <span className="font-mono text-xs text-[#6E6E73]">Ref: #{applicationId.slice(0, 8)}</span>
               {submittedSuccess ? (
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-[#34C759]/10 text-[#248A3D] border border-[#34C759]/25 flex items-center gap-1.5">
                   <CheckCircle2 className="w-3 h-3" />
                   SUBMITTED
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-[#FF9500]/10 text-[#C97700] border border-[#FF9500]/25 flex items-center gap-1.5">
                   <Clock className="w-3 h-3" />
                   WAITING FOR FINAL SUBMIT
                 </span>
@@ -390,10 +372,10 @@ export default function CheckpointPage() {
                 href={openingPageUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-700 border border-slate-700 transition"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-[#1D1D1F] hover:bg-[#F5F5F7] border border-[#E5E7EB] transition cursor-pointer"
               >
                 <span>Job Posting</span>
-                <ExternalLink className="w-3 h-3 text-slate-400" />
+                <ExternalLink className="w-3.5 h-3.5 text-[#6E6E73]" />
               </a>
             )}
           </div>
@@ -403,79 +385,79 @@ export default function CheckpointPage() {
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
         {/* Pipeline Stepper */}
-        <div className="rounded-xl border border-slate-800 bg-[#0e1320] p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400 mb-3 px-1">
-            <span className="text-slate-200 font-semibold flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+          <div className="flex items-center justify-between text-xs font-medium text-[#6E6E73] mb-3.5 px-1">
+            <span className="text-[#1D1D1F] font-semibold flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#0071E3]" />
               <span>Autonomous Pipeline Execution</span>
             </span>
-            <span className="font-mono text-slate-300">
+            <span className="font-mono text-[#6E6E73]">
               {submittedSuccess ? "Step 5 of 5 • Completed" : "Step 4 of 5 • Verification Checkpoint"}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {/* Step 1 */}
-            <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#34C759]/10 border border-[#34C759]/20 text-[#248A3D]">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#34C759]" />
               <div className="truncate">
-                <div className="text-[11px] font-bold leading-tight">1. Discovery & ATS</div>
-                <div className="text-[10px] text-emerald-400/80">Matched 90%+</div>
+                <div className="text-[12px] font-bold leading-tight">1. Discovery & ATS</div>
+                <div className="text-[10px] text-[#248A3D]/80">Matched 90%+</div>
               </div>
             </div>
 
             {/* Step 2 */}
-            <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#34C759]/10 border border-[#34C759]/20 text-[#248A3D]">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#34C759]" />
               <div className="truncate">
-                <div className="text-[11px] font-bold leading-tight">2. Tailored Assets</div>
-                <div className="text-[10px] text-emerald-400/80">Resume & Letter</div>
+                <div className="text-[12px] font-bold leading-tight">2. Tailored Assets</div>
+                <div className="text-[10px] text-[#248A3D]/80">Resume & Letter</div>
               </div>
             </div>
 
             {/* Step 3 */}
-            <div className="flex items-center gap-2 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#34C759]/10 border border-[#34C759]/20 text-[#248A3D]">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#34C759]" />
               <div className="truncate">
-                <div className="text-[11px] font-bold leading-tight">3. Portal Autofill</div>
-                <div className="text-[10px] text-emerald-400/80">Profile Populated</div>
+                <div className="text-[12px] font-bold leading-tight">3. Portal Autofill</div>
+                <div className="text-[10px] text-[#248A3D]/80">Profile Populated</div>
               </div>
             </div>
 
             {/* Step 4 */}
-            <div className={`flex items-center gap-2 p-2 rounded-lg border ${
+            <div className={`flex items-center gap-2.5 p-3 rounded-xl border ${
               submittedSuccess || resumedSuccess
-                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
-                : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                ? "bg-[#34C759]/10 border-[#34C759]/20 text-[#248A3D]"
+                : "bg-[#FF9500]/10 border-[#FF9500]/25 text-[#C97700]"
             }`}>
               {submittedSuccess || resumedSuccess ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#34C759]" />
               ) : (
-                <Clock className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
+                <Clock className="w-4 h-4 shrink-0 text-[#FF9500] animate-pulse" />
               )}
               <div className="truncate">
-                <div className="text-[11px] font-bold leading-tight">4. Human Checkpoint</div>
+                <div className="text-[12px] font-bold leading-tight">4. Human Checkpoint</div>
                 <div className="text-[10px] opacity-80">{submittedSuccess || resumedSuccess ? "Verified ✓" : "Action Needed"}</div>
               </div>
             </div>
 
             {/* Step 5 */}
-            <div className={`col-span-2 md:col-span-1 flex items-center gap-2 p-2 rounded-lg border ${
+            <div className={`col-span-2 md:col-span-1 flex items-center gap-2.5 p-3 rounded-xl border ${
               submittedSuccess
-                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-200"
+                ? "bg-[#34C759]/15 border-[#34C759]/30 text-[#248A3D]"
                 : resumedSuccess
-                ? "bg-sky-500/10 border-sky-500/30 text-sky-300"
-                : "bg-slate-800/50 border-slate-700/50 text-slate-400"
+                ? "bg-[#0071E3]/10 border-[#0071E3]/25 text-[#0071E3]"
+                : "bg-[#F5F5F7] border-[#E5E7EB] text-[#6E6E73]"
             }`}>
               {submittedSuccess ? (
-                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                <ShieldCheck className="w-4 h-4 shrink-0 text-[#34C759]" />
               ) : resumedSuccess ? (
-                <RefreshCw className="w-4 h-4 shrink-0 text-sky-400 animate-spin" />
+                <RefreshCw className="w-4 h-4 shrink-0 text-[#0071E3] animate-spin" />
               ) : (
-                <Send className="w-4 h-4 shrink-0 text-slate-500" />
+                <Send className="w-4 h-4 shrink-0 text-[#6E6E73]" />
               )}
               <div className="truncate">
-                <div className="text-[11px] font-bold leading-tight">5. Final Submit</div>
+                <div className="text-[12px] font-bold leading-tight">5. Final Submit</div>
                 <div className="text-[10px] opacity-80">{submittedSuccess ? "Directly Submitted ✓" : resumedSuccess ? "Resumed in Queue" : "Direct On Agree"}</div>
               </div>
             </div>
@@ -484,18 +466,18 @@ export default function CheckpointPage() {
 
         {/* Resumed Banner if resumed in queue */}
         {resumedSuccess && !submittedSuccess && (
-          <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-5 space-y-3 shadow-lg">
+          <div className="rounded-2xl border border-[#0071E3]/30 bg-white p-6 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
             <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-sky-500/20 border border-sky-500/30 flex items-center justify-center text-sky-400">
-                  <RefreshCw className="w-6 h-6" />
+              <div className="flex items-center gap-4">
+                <div className="w-12 h-12 rounded-full bg-[#0071E3]/10 text-[#0071E3] flex items-center justify-center shrink-0">
+                  <RefreshCw className="w-6 h-6 animate-spin" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-white">Checkpoint Resolved & Pipeline Resumed!</h2>
-                  <p className="text-xs text-slate-300 mt-0.5">
+                  <h2 className="text-lg font-bold text-[#1D1D1F]">Checkpoint Resolved & Pipeline Resumed!</h2>
+                  <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
                     {resumedMessage || `Your details and authorization have been recorded. JobPilot has resumed submission to ${company}.`}
                   </p>
-                  <p className="text-[11px] text-sky-400 font-mono mt-1">
+                  <p className="text-[11px] text-[#0071E3] font-mono mt-1 font-semibold">
                     Status: {appData?.status || "RESUMED"} • A confirmation email will be dispatched to your inbox upon employer acceptance.
                   </p>
                 </div>
@@ -505,7 +487,7 @@ export default function CheckpointPage() {
             <div className="flex items-center gap-3 pt-2">
               <Link
                 href="/?tab=pipeline"
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 transition shadow-sm flex items-center gap-1.5"
+                className="px-5 py-2.5 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] transition shadow-none flex items-center gap-1.5 cursor-pointer"
               >
                 <span>Track in Application Pipeline</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -516,23 +498,23 @@ export default function CheckpointPage() {
 
         {/* Success Banner if submitted */}
         {submittedSuccess && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-5 space-y-3 shadow-lg">
+          <div className="rounded-2xl border border-[#34C759]/30 bg-white p-6 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
             <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <div className="flex items-center gap-4">
+                <div className="w-12 h-12 rounded-full bg-[#34C759]/10 text-[#248A3D] flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-white">Application Successfully Submitted to {company}!</h2>
-                  <p className="text-xs text-slate-300 mt-0.5">
+                  <h2 className="text-lg font-bold text-[#1D1D1F]">Application Successfully Submitted to {company}!</h2>
+                  <p className="text-xs text-[#6E6E73] mt-1">
                     The autonomous browser automation pipeline verified and executed your direct submission.
                   </p>
                 </div>
               </div>
               {confirmationCode && (
                 <div className="text-right shrink-0">
-                  <div className="text-[10px] uppercase font-mono text-slate-400">Confirmation Code</div>
-                  <div className="font-mono text-sm font-bold text-emerald-300">{confirmationCode}</div>
+                  <div className="text-[10px] uppercase font-mono text-[#6E6E73]">Confirmation Code</div>
+                  <div className="font-mono text-sm font-bold text-[#248A3D]">{confirmationCode}</div>
                 </div>
               )}
             </div>
@@ -540,14 +522,14 @@ export default function CheckpointPage() {
             <div className="flex items-center gap-3 pt-2">
               <Link
                 href="/?tab=pipeline"
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition shadow-sm flex items-center gap-1.5"
+                className="px-5 py-2.5 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] transition shadow-none flex items-center gap-1.5 cursor-pointer"
               >
                 <span>View Application Pipeline</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
               <Link
                 href="/"
-                className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition"
+                className="px-5 py-2.5 rounded-full text-xs font-medium text-[#1D1D1F] hover:bg-[#F5F5F7] bg-white border border-[#E5E7EB] transition cursor-pointer"
               >
                 <span>Back to Dashboard</span>
               </Link>
@@ -556,24 +538,27 @@ export default function CheckpointPage() {
         )}
 
         {/* Job Title & Header Card */}
-        <div className="rounded-xl border border-slate-800 bg-[#0e1320] p-5 shadow-sm">
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-6 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20">
                   {company}
                 </span>
-                <span className="text-xs text-slate-400">•</span>
-                <span className="text-xs text-slate-400">{candidateLocation}</span>
+                <span className="text-xs text-[#6E6E73]">•</span>
+                <span className="text-xs text-[#6E6E73]">{candidateLocation}</span>
               </div>
-              <h1 className="text-lg font-bold text-white">{jobTitle}</h1>
-              <p className="text-xs text-amber-300/90 leading-relaxed pt-1">
-                <strong className="text-amber-400">Current Checkpoint:</strong> {reason}
-              </p>
+              <h1 className="text-2xl font-bold tracking-tight text-[#1D1D1F]">{jobTitle}</h1>
+              <div className="text-xs text-[#C97700] leading-relaxed pt-1 bg-[#FF9500]/10 p-3 rounded-xl border border-[#FF9500]/20 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#FF9500]" />
+                <span>
+                  <strong className="text-[#1D1D1F]">Current Checkpoint:</strong> {reason}
+                </span>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <span className="px-3 py-1 rounded-md text-xs font-mono font-medium bg-slate-800 text-slate-300 border border-slate-700">
+              <span className="px-3.5 py-1.5 rounded-full text-xs font-mono font-semibold bg-[#F5F5F7] text-[#1D1D1F] border border-[#E5E7EB]">
                 Core Form Half-Filled (60%+)
               </span>
             </div>
@@ -584,94 +569,94 @@ export default function CheckpointPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column (5 cols): Half-Filled Application State */}
           <div className="lg:col-span-5 space-y-5">
-            <div className="rounded-xl border border-slate-800 bg-[#0e1320] p-5 space-y-4 shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-6 space-y-4 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+              <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3.5">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-[#34C759]" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-[#1D1D1F]">
                     Half-Filled Form Details (Pre-Populated)
                   </h2>
                 </div>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                <span className="text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-[#34C759]/10 text-[#248A3D] border border-[#34C759]/25">
                   Ready to Submit
                 </span>
               </div>
 
-              <p className="text-xs text-slate-400 leading-relaxed">
+              <p className="text-xs text-[#6E6E73] leading-relaxed">
                 JobPilot has filled the majority of the application form directly on {company}&apos;s career portal using your profile and tailored resume:
               </p>
 
               <div className="space-y-2 text-xs">
                 {/* Candidate Name */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                  <div className="flex items-center gap-2 text-slate-400">
-                    <User className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                  <div className="flex items-center gap-2 text-[#6E6E73]">
+                    <User className="w-4 h-4 text-[#6E6E73]" />
                     <span>Candidate Name</span>
                   </div>
-                  <span className="font-medium text-slate-200">{candidateName}</span>
+                  <span className="font-semibold text-[#1D1D1F]">{candidateName}</span>
                 </div>
 
                 {/* Email */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                  <div className="flex items-center gap-2 text-slate-400">
-                    <Mail className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                  <div className="flex items-center gap-2 text-[#6E6E73]">
+                    <Mail className="w-4 h-4 text-[#6E6E73]" />
                     <span>Email Address</span>
                   </div>
-                  <span className="font-medium text-slate-200 truncate max-w-[200px]">{candidateEmail}</span>
+                  <span className="font-medium text-[#1D1D1F] truncate max-w-[200px]">{candidateEmail}</span>
                 </div>
 
                 {/* Phone */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                  <div className="flex items-center gap-2 text-slate-400">
-                    <Phone className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                  <div className="flex items-center gap-2 text-[#6E6E73]">
+                    <Phone className="w-4 h-4 text-[#6E6E73]" />
                     <span>Phone Number</span>
                   </div>
-                  <span className="font-medium text-slate-200">{candidatePhone}</span>
+                  <span className="font-medium text-[#1D1D1F]">{candidatePhone}</span>
                 </div>
 
                 {/* Education */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                  <div className="flex items-center gap-2 text-slate-400">
-                    <GraduationCap className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                  <div className="flex items-center gap-2 text-[#6E6E73]">
+                    <GraduationCap className="w-4 h-4 text-[#6E6E73]" />
                     <span>Education</span>
                   </div>
-                  <span className="font-medium text-slate-200 truncate max-w-[200px]">{educationSummary}</span>
+                  <span className="font-medium text-[#1D1D1F] truncate max-w-[200px]">{educationSummary}</span>
                 </div>
 
                 {/* Work Experience */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                  <div className="flex items-center gap-2 text-slate-400">
-                    <Briefcase className="w-3.5 h-3.5 text-slate-400" />
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                  <div className="flex items-center gap-2 text-[#6E6E73]">
+                    <Briefcase className="w-4 h-4 text-[#6E6E73]" />
                     <span>Experience</span>
                   </div>
-                  <span className="font-medium text-slate-200 truncate max-w-[200px]">{experienceSummary}</span>
+                  <span className="font-medium text-[#1D1D1F] truncate max-w-[200px]">{experienceSummary}</span>
                 </div>
 
                 {/* Resume Attached */}
-                <div className="flex items-center justify-between p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#34C759]/10 border border-[#34C759]/20 text-[#248A3D]">
                   <div className="flex items-center gap-2">
-                    <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Tailored Resume</span>
+                    <FileText className="w-4 h-4 text-[#34C759]" />
+                    <span className="font-medium">Tailored Resume</span>
                   </div>
                   <span className="font-mono text-[11px] font-semibold truncate max-w-[180px]">{resumeTitle}</span>
                 </div>
 
                 {/* Links */}
                 {(profile?.linkedin || profile?.github) && (
-                  <div className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-800">
-                    <div className="flex items-center gap-2 text-slate-400">
-                      <Globe className="w-3.5 h-3.5 text-slate-400" />
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB]">
+                    <div className="flex items-center gap-2 text-[#6E6E73]">
+                      <Globe className="w-4 h-4 text-[#6E6E73]" />
                       <span>Online Profiles</span>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-300">LinkedIn & GitHub Mapped</span>
+                    <span className="font-mono text-[11px] text-[#1D1D1F]">LinkedIn & GitHub Mapped</span>
                   </div>
                 )}
               </div>
             </div>
 
             {/* Application Overview Note */}
-            <div className="rounded-xl border border-slate-800 bg-[#0e1320] p-4 text-xs text-slate-400 space-y-1.5">
-              <div className="font-semibold text-slate-300">About Autonomous Form Resumption</div>
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 text-xs text-[#6E6E73] space-y-1.5 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+              <div className="font-semibold text-[#1D1D1F]">About Autonomous Form Resumption</div>
               <p className="leading-relaxed">
                 When you click submit below, JobPilot&apos;s Playwright worker directly submits the form without waiting for recurring queues.
               </p>
@@ -680,57 +665,57 @@ export default function CheckpointPage() {
 
           {/* Right Column (7 cols): Checkpoint Resolution & Final Agreement Gate */}
           <div className="lg:col-span-7 space-y-5">
-            <div className="rounded-xl border border-slate-800 bg-[#0e1320] p-6 space-y-5 shadow-md">
-              <div className="border-b border-slate-800/80 pb-3">
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <ShieldAlert className="w-4 h-4 text-amber-400" />
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-6 space-y-5 shadow-[0_2px_8px_rgba(0,0,0,0.04)]">
+              <div className="border-b border-[#E5E7EB] pb-3.5">
+                <h2 className="text-base font-bold text-[#1D1D1F] flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-[#FF9500]" />
                   <span>Complete Remaining Step & Submit</span>
                 </h2>
-                <p className="text-xs text-slate-400 mt-1">
+                <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
                   Resolve the checkpoint below, confirm the submission agreement, and JobPilot will directly execute form submission.
                 </p>
               </div>
 
               {/* 1. Official Job Opening Card */}
               {openingPageUrl && (
-                <div className="rounded-lg border border-slate-800 bg-slate-800/30 p-3 flex items-center justify-between gap-3 text-xs">
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 flex items-center justify-between gap-3 text-xs">
                   <div className="truncate">
-                    <span className="font-medium text-slate-200 block truncate">Official Career Portal</span>
-                    <span className="text-[11px] text-slate-400 truncate block">{openingPageUrl}</span>
+                    <span className="font-semibold text-[#1D1D1F] block truncate">Official Career Portal</span>
+                    <span className="text-[11px] text-[#6E6E73] truncate block">{openingPageUrl}</span>
                   </div>
                   <a
                     href={openingPageUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition shrink-0"
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white hover:bg-[#E5E7EB] text-xs font-semibold text-[#1D1D1F] border border-[#E5E7EB] transition shrink-0 cursor-pointer"
                   >
                     <span>View Opening</span>
-                    <ExternalLink className="w-3 h-3" />
+                    <ExternalLink className="w-3.5 h-3.5 text-[#6E6E73]" />
                   </a>
                 </div>
               )}
 
               {/* 2. Security / CAPTCHA Challenge */}
               {isCaptcha && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 space-y-3">
+                <div className="rounded-xl border border-[#FF9500]/30 bg-[#FF9500]/10 p-4 space-y-3">
                   <div className="flex items-start gap-3">
-                    <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <ShieldAlert className="w-5 h-5 text-[#FF9500] shrink-0 mt-0.5" />
                     <div className="space-y-1">
-                      <div className="text-xs font-bold text-amber-200">
+                      <div className="text-xs font-bold text-[#C97700]">
                         Portal Human Verification / CAPTCHA
                       </div>
-                      <p className="text-xs text-slate-300 leading-relaxed">
+                      <p className="text-xs text-[#1D1D1F] leading-relaxed">
                         The employer portal presented a security challenge. Open the portal in your browser tab, solve the puzzle or checkbox if prompted, then confirm below.
                       </p>
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2.5 pt-1 text-xs font-medium text-amber-200 cursor-pointer">
+                  <label className="flex items-center gap-2.5 pt-1 text-xs font-medium text-[#1D1D1F] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={captchaVerified}
                       onChange={(e) => setCaptchaVerified(e.target.checked)}
-                      className="w-4 h-4 rounded text-indigo-600 bg-slate-900 border-slate-700 cursor-pointer"
+                      className="w-4 h-4 rounded text-[#0071E3] accent-[#0071E3] cursor-pointer"
                     />
                     <span>Verification checkpoint completed on portal</span>
                   </label>
@@ -739,12 +724,12 @@ export default function CheckpointPage() {
 
               {/* 3. 2FA / OTP Verification */}
               {is2fa && (
-                <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-4 space-y-3">
+                <div className="rounded-xl border border-[#0071E3]/30 bg-[#0071E3]/5 p-4 space-y-3">
                   <div className="flex items-start gap-3">
-                    <Key className="w-5 h-5 text-indigo-400 shrink-0 mt-0.5" />
+                    <Key className="w-5 h-5 text-[#0071E3] shrink-0 mt-0.5" />
                     <div>
-                      <div className="text-xs font-bold text-indigo-200">Two-Factor Passcode Required</div>
-                      <p className="text-xs text-slate-300 mt-0.5">
+                      <div className="text-xs font-bold text-[#0071E3]">Two-Factor Passcode Required</div>
+                      <p className="text-xs text-[#6E6E73] mt-0.5">
                         Enter the verification code sent by the employer ATS to your phone or email.
                       </p>
                     </div>
@@ -756,7 +741,7 @@ export default function CheckpointPage() {
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
                     maxLength={8}
-                    className="w-48 px-3 py-2 rounded-lg text-sm font-mono tracking-widest text-center bg-slate-900 border border-indigo-500/40 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                    className="w-48 px-4 py-2.5 rounded-lg text-sm font-mono tracking-widest text-center bg-white border border-[#E5E7EB] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
                   />
                 </div>
               )}
@@ -764,23 +749,23 @@ export default function CheckpointPage() {
               {/* 4. Custom Employer Questions */}
               {questionsList.length > 0 && (
                 <div className="space-y-3">
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                    <HelpCircle className="w-3.5 h-3.5 text-indigo-400" />
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#1D1D1F] flex items-center gap-2">
+                    <HelpCircle className="w-3.5 h-3.5 text-[#0071E3]" />
                     <span>Application Questions & Profile Details</span>
                   </div>
 
                   {questionsList.map((q: any, idx: number) => {
                     const qKey = q.id || q.field || q.label || `q-${idx}`;
                     return (
-                      <div key={qKey} className="rounded-lg border border-slate-800 bg-slate-900/60 p-3.5 space-y-1.5">
-                        <label className="block text-xs font-semibold text-slate-200">
+                      <div key={qKey} className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-2">
+                        <label className="block text-xs font-semibold text-[#1D1D1F]">
                           {q.label || q.field || "Requirement"}
                         </label>
                         <textarea
                           rows={2}
                           value={answers[qKey] ?? q.aiProposedValue ?? ""}
                           onChange={(e) => setAnswers({ ...answers, [qKey]: e.target.value })}
-                          className="w-full rounded-lg bg-slate-950 border border-slate-800 p-2.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 leading-relaxed"
+                          className="w-full rounded-lg bg-white border border-[#E5E7EB] p-3 text-xs text-[#1D1D1F] placeholder-[#6E6E73] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 leading-relaxed"
                           placeholder="Provide answer..."
                         />
                       </div>
@@ -790,23 +775,23 @@ export default function CheckpointPage() {
               )}
 
               {/* 5. Pre-Submission Final Agreement */}
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-800 space-y-2">
+              <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB] space-y-2">
                 <div className="flex items-start gap-3">
                   <input
                     type="checkbox"
                     id="approve-sub"
                     checked={approvedSubmit}
                     onChange={(e) => setApprovedSubmit(e.target.checked)}
-                    className="w-4 h-4 rounded text-indigo-600 bg-slate-900 border-slate-700 cursor-pointer mt-0.5"
+                    className="w-4 h-4 rounded text-[#0071E3] accent-[#0071E3] cursor-pointer mt-0.5"
                   />
-                  <label htmlFor="approve-sub" className="text-xs text-slate-300 cursor-pointer select-none leading-relaxed">
-                    <strong>Final Authorization Agreement:</strong> I have reviewed the pre-filled application details and authorize JobPilot&apos;s automation engine to directly submit this application to <strong className="text-white">{company}</strong> on my behalf.
+                  <label htmlFor="approve-sub" className="text-xs text-[#1D1D1F] cursor-pointer select-none leading-relaxed">
+                    <strong>Final Authorization Agreement:</strong> I have reviewed the pre-filled application details and authorize JobPilot&apos;s automation engine to directly submit this application to <strong className="text-[#0071E3]">{company}</strong> on my behalf.
                   </label>
                 </div>
               </div>
 
               {errorMessage && (
-                <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300">
+                <div className="p-3.5 rounded-xl bg-[#D93025]/10 border border-[#D93025]/20 text-xs text-[#D93025]">
                   {errorMessage}
                 </div>
               )}
@@ -817,7 +802,7 @@ export default function CheckpointPage() {
                   <div className="flex items-center gap-3">
                     <Link
                       href="/?tab=pipeline"
-                      className="w-full py-3 px-4 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 transition shadow-sm flex items-center justify-center gap-2"
+                      className="w-full py-3.5 px-5 rounded-full text-xs font-bold text-white bg-[#0071E3] hover:bg-[#2997FF] transition shadow-none flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       <span>Application Submitted — View in Pipeline</span>
@@ -827,7 +812,7 @@ export default function CheckpointPage() {
                   <div className="flex items-center gap-3">
                     <Link
                       href="/?tab=pipeline"
-                      className="w-full py-3 px-4 rounded-lg text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 transition shadow-sm flex items-center justify-center gap-2"
+                      className="w-full py-3.5 px-5 rounded-full text-xs font-bold text-white bg-[#0071E3] hover:bg-[#2997FF] transition shadow-none flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RefreshCw className="w-4 h-4" />
                       <span>Checkpoint Resolved — Track Execution in Pipeline</span>
@@ -837,7 +822,7 @@ export default function CheckpointPage() {
                   <button
                     disabled={submitting}
                     onClick={handleResolveAndDirectSubmit}
-                    className="w-full py-3 px-5 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-3.5 px-6 rounded-full text-xs font-bold text-white bg-[#0071E3] hover:bg-[#2997FF] disabled:opacity-50 transition shadow-none flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {submitting ? (
                       <>

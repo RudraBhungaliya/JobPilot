@@ -217,8 +217,11 @@ class ApplicationSubmitService {
             applicationId,
             profile: candidateContext,
             resume: raw.resume,
+            resumeOriginalName: raw.resume?.originalName || "resume.pdf",
             resumeBuffer,
-            resumeContentType: "application/pdf",
+            resumeContentType: raw.resume?.originalName?.toLowerCase().endsWith(".docx")
+                ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                : "application/pdf",
             atsProvider,
             job: {
                 id: raw.jobId,
@@ -371,7 +374,8 @@ class ApplicationSubmitService {
                 throw new Error(`Human verification required: ${hv.message}`);
             }
 
-            const fields = await formTool.detectFields(page);
+            const formRoot = await formTool.resolveFormRoot(page);
+            const fields = await formTool.detectFields(formRoot);
             if (fields.length === 0) {
                 return {
                     success: false,
@@ -380,7 +384,7 @@ class ApplicationSubmitService {
                 };
             }
 
-            const fillResults = await formTool.fillFields(page, fields, adapterInput.userId, raw.resumeId);
+            const fillResults = await formTool.fillFields(formRoot, fields, adapterInput.userId, raw.resumeId, adapterInput.applicationId);
 
             const missing = formTool.detectOutsiderRequiredFields(
                 fields,
@@ -411,12 +415,14 @@ class ApplicationSubmitService {
                 };
             }
 
-            await resumeUploadTool.upload(page, {
+            await resumeUploadTool.upload(formRoot as any, {
                     fileUrl: raw.resume.fileUrl,
                     originalName: raw.resume.originalName || "resume.pdf",
+                    buffer: adapterInput.resumeBuffer,
+                    contentType: raw.resume.mimeType || "application/pdf",
                 });
 
-            await formTool.submit(page);
+            await formTool.submit(formRoot);
             const verification = await submissionVerificationTool.verify(page);
             return {
                 success: verification.verified,
@@ -521,18 +527,30 @@ class ApplicationSubmitService {
             status: "WAITING_FOR_USER",
             failureReason: `Missing candidate info: ${missingCritical.join(", ")}`,
         });
-        await prisma.humanAction
+        const createdMissingAction = await prisma.humanAction
             .create({
                 data: {
                     applicationId,
                     userId,
                     questions,
-                    agentRunId: raw.agentRunId ?? undefined,
                 },
             })
-            .catch((e) =>
-                logger.warn("HumanAction create failed", { error: e.message }),
-            );
+            .catch((e) => {
+                logger.warn("HumanAction create failed", { error: e.message });
+                return null;
+            });
+        if (createdMissingAction) {
+            const { eventEmitter } = await import("../../core/events/index.js");
+            eventEmitter.emit({
+                type: "human_action.required",
+                userId,
+                applicationId,
+                humanActionId: createdMissingAction.id,
+                questionCount: questions.length,
+                questions,
+                timestamp: new Date().toISOString(),
+            });
+        }
         await auditService.create(userId, {
             action: "USER_ACTION_REQUIRED",
             description: `Missing information: ${missingCritical.join(", ")}`,
@@ -607,24 +625,37 @@ class ApplicationSubmitService {
             failureReason: `${challengeType} or human verification required: ${captchaMsg}`,
         });
 
-        await prisma.humanAction
+        const challengeQuestions = [{
+            selector: "security-challenge",
+            label: `${challengeType}: ${captchaMsg}`,
+            type: qType,
+            required: true,
+            hint: qHint,
+        }];
+        const createdChallengeAction = await prisma.humanAction
             .create({
                 data: {
                     applicationId,
                     userId,
-                    questions: [{
-                        selector: "security-challenge",
-                        label: `${challengeType}: ${captchaMsg}`,
-                        type: qType,
-                        required: true,
-                        hint: qHint,
-                    }],
-                    agentRunId: raw.agentRunId ?? undefined,
+                    questions: challengeQuestions,
                 },
             })
-            .catch((e) =>
-                logger.warn("HumanAction create failed", { error: e.message }),
-            );
+            .catch((e) => {
+                logger.warn("HumanAction create failed", { error: e.message });
+                return null;
+            });
+        if (createdChallengeAction) {
+            const { eventEmitter } = await import("../../core/events/index.js");
+            eventEmitter.emit({
+                type: "human_action.required",
+                userId,
+                applicationId,
+                humanActionId: createdChallengeAction.id,
+                questionCount: challengeQuestions.length,
+                questions: challengeQuestions,
+                timestamp: new Date().toISOString(),
+            });
+        }
 
         await auditService.create(userId, {
             action: "USER_ACTION_REQUIRED",

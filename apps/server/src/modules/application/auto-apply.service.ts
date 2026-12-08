@@ -115,22 +115,25 @@ export class AutoApplyService {
             });
         }
 
-        if (!resume || !resume.extractedText) {
-            // Auto-persist a verified candidate resume record from profile if missing
+        if (!resume) {
+            throw new Error("Please upload a resume before queueing an application.");
+        }
+
+        if (!resume.extractedText) {
             const profileSkills = Array.isArray(profile.skills)
                 ? profile.skills.map((s: any) => typeof s === "string" ? s : s.name).join(", ")
-                : "TypeScript, React, Node.js";
-            const autoText = `${profile.firstName} ${profile.lastName}\n${profile.currentTitle || "Software Engineer"}\nEmail: ${profile.email || user.email}\nPhone: ${profile.phone}\nSkills: ${profileSkills}`;
+                : "";
+            const autoText = [
+                `${profile.firstName} ${profile.lastName}`,
+                profile.currentTitle || "",
+                `Email: ${profile.email || user.email}`,
+                `Phone: ${profile.phone}`,
+                profileSkills ? `Skills: ${profileSkills}` : "",
+            ].filter(Boolean).join("\n");
 
-            resume = await prisma.resume.create({
-                data: {
-                    userId,
-                    title: `${profile.firstName} ${profile.lastName} Resume`,
-                    originalName: "Candidate_Resume.pdf",
-                    fileUrl: "https://jobpilot.internal/resumes/default.pdf",
-                    extractedText: autoText,
-                    status: "READY",
-                },
+            resume = await prisma.resume.update({
+                where: { id: resume.id },
+                data: { extractedText: autoText, status: "READY" },
             });
         }
 
@@ -264,13 +267,22 @@ export class AutoApplyService {
             priority: input.priority ?? 0,
         });
 
-        // 10. Create Audit Log
+        // 10. Create Audit Log & trigger immediate worker dispatch
         await auditService.create(userId, {
             action: "APPLICATION_CREATED",
             description: `Auto-apply initiated for ${job.title} at ${job.company.name}`,
             applicationId: currentApp.id,
             jobId: job.id,
         });
+
+        if (process.env.NODE_ENV !== "test") {
+            try {
+                const { default: queueWorker } = await import("../queue/queue.worker.js");
+                void queueWorker.processNext().catch(() => {});
+            } catch {
+                // Queue worker will pick up on next poll cycle
+            }
+        }
 
         return {
             applicationId: currentApp.id,
@@ -619,15 +631,28 @@ export class AutoApplyService {
             const { applyService } = await import("../browser/apply.service.js");
             let adapterResult = null;
 
+            let resumeBuffer: Buffer | undefined;
+            if (fullApp.resume?.fileUrl && !/^https?:\/\//i.test(fullApp.resume.fileUrl)) {
+                try {
+                    const fs = await import("node:fs/promises");
+                    resumeBuffer = await fs.readFile(fullApp.resume.fileUrl);
+                } catch {
+                    // Unreadable local path; ResumeUploadTool handles fallback/reporting
+                }
+            }
+
             try {
                 adapterResult = await applyService.applyWithAdapter({
                     userId: queueJob.userId,
+                    applicationId: fullApp.id,
                     jobId: jobOpening.id,
                     jobTitle: jobOpening.title,
                     companyName,
                     url: jobUrl,
                     resumeId: fullApp.resumeId,
                     resumeFilePath: fullApp.resume?.fileUrl,
+                    resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
+                    resumeBuffer,
                     candidateProfile: candidateContext || profile,
                 });
             } catch (adapterErr: any) {
@@ -639,38 +664,57 @@ export class AutoApplyService {
                 };
             }
 
-            // A. Security Challenge / CAPTCHA / 2FA / Email Verification Checkpoint (HITL)
+            // A. Security Challenge / CAPTCHA / 2FA / Email Verification / Missing Form Fields Checkpoint (HITL)
             if (adapterResult.status === "WAITING_FOR_USER" || adapterResult.requiresHumanVerification) {
                 const reason = adapterResult.failureReason || `${adapterResult.verificationType || "Security verification"} challenge required.`;
                 console.log(`[AutoApplyService] ⚠️ HITL required for App #${fullApp.id}: ${reason}`);
 
-                let qType = "verification";
-                let qHint = "Please complete the verification challenge on the careers portal.";
-                const verType = adapterResult.verificationType || "SECURITY_CHALLENGE";
-                if (/captcha|turnstile|recaptcha|hcaptcha|arkose|waf/i.test(verType) || /captcha|puzzle/i.test(reason)) {
-                    qType = "captcha";
-                    qHint = "Solve the CAPTCHA challenge or bot puzzle on the application page.";
-                } else if (/2fa|otp|passcode/i.test(verType) || /2fa|otp|passcode|6-digit/i.test(reason)) {
-                    qType = "2fa";
-                    qHint = "Enter the 2FA / OTP verification code sent to your mobile or email.";
-                } else if (/email/i.test(verType) || /email.*verif/i.test(reason)) {
-                    qType = "email_verification";
-                    qHint = "Click the verification link sent to your email or enter the verification code.";
-                } else if (/auth|account|sign.?in/i.test(verType)) {
-                    qType = "security_challenge";
-                    qHint = "Complete employer portal login / authentication challenge.";
-                }
+                const missingFieldsMeta = Array.isArray(adapterResult.metadata?.missingFields)
+                    ? (adapterResult.metadata!.missingFields as string[]).filter(Boolean)
+                    : [];
 
-                await humanActionService.createAction({
-                    userId: queueJob.userId,
-                    applicationId: fullApp.id,
-                    questions: [{
+                let questions: Array<{ selector: string; label: string; type: string; required: boolean; hint?: string }>;
+                let verType = adapterResult.verificationType || "SECURITY_CHALLENGE";
+
+                if (missingFieldsMeta.length > 0 && !adapterResult.requiresHumanVerification) {
+                    verType = "MISSING_FORM_FIELDS";
+                    questions = missingFieldsMeta.map((fieldLabel) => ({
+                        selector: fieldLabel,
+                        label: fieldLabel,
+                        type: /sponsor|authoriz|18|consent|agree|relocate|yes\/no/i.test(fieldLabel) ? "boolean" : "text",
+                        required: true,
+                        hint: `Employer application form requires an answer for "${fieldLabel}".`,
+                    }));
+                } else {
+                    let qType = "verification";
+                    let qHint = "Please complete the verification challenge on the careers portal.";
+                    if (/captcha|turnstile|recaptcha|hcaptcha|arkose|waf/i.test(verType) || /captcha|puzzle/i.test(reason)) {
+                        qType = "captcha";
+                        qHint = "Solve the CAPTCHA challenge or bot puzzle on the application page.";
+                    } else if (/2fa|otp|passcode/i.test(verType) || /2fa|otp|passcode|6-digit/i.test(reason)) {
+                        qType = "2fa";
+                        qHint = "Enter the 2FA / OTP verification code sent to your mobile or email.";
+                    } else if (/email/i.test(verType) || /email.*verif/i.test(reason)) {
+                        qType = "email_verification";
+                        qHint = "Click the verification link sent to your email or enter the verification code.";
+                    } else if (/auth|account|sign.?in/i.test(verType)) {
+                        qType = "security_challenge";
+                        qHint = "Complete employer portal login / authentication challenge.";
+                    }
+
+                    questions = [{
                         selector: "security-challenge",
                         label: reason,
                         type: qType,
                         required: true,
                         hint: qHint,
-                    }],
+                    }];
+                }
+
+                await humanActionService.createAction({
+                    userId: queueJob.userId,
+                    applicationId: fullApp.id,
+                    questions,
                 });
 
                 await applicationQueueService.markWaitingForUser(

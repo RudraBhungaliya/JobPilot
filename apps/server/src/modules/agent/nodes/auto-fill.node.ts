@@ -64,11 +64,8 @@ export class AutoFillNode {
         );
 
         // 1. Resolve candidate profile and user contact details
-        let candidateProfile: CandidateContext = {
-            firstName: "Applicant",
-            email: "applicant@jobpilot.ai",
-        };
-        let candidateEmail = "applicant@jobpilot.ai";
+        let candidateProfile: CandidateContext = {};
+        let candidateEmail = "";
         let candidateName = "Candidate";
 
         try {
@@ -76,6 +73,13 @@ export class AutoFillNode {
                 state.userId,
                 state.resumeId || state.resume?.id,
             );
+
+            if (candidateProfile.email) {
+                candidateEmail = candidateProfile.email;
+            }
+            if (candidateProfile.firstName) {
+                candidateName = `${candidateProfile.firstName} ${candidateProfile.lastName || ""}`.trim();
+            }
 
             const user = await prisma.user.findUnique({
                 where: { id: state.userId },
@@ -212,7 +216,7 @@ export class AutoFillNode {
                         } catch {}
 
                         // Dispatch human intervention email alert to authenticated user
-                        try {
+                        if (candidateEmail) try {
                             const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
                             const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
                             const checkpointToken = generateCheckpointToken(application.id, state.userId);
@@ -261,6 +265,7 @@ export class AutoFillNode {
                             candidateProfile,
                             state,
                             job,
+                            application.id,
                         );
 
                         jobFieldsFilled += stepResult.filledCount;
@@ -347,7 +352,7 @@ export class AutoFillNode {
                         } catch {}
 
                         // Dispatch human intervention email alert to authenticated user
-                        try {
+                        if (candidateEmail) try {
                             const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
                             const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
                             const checkpointToken = generateCheckpointToken(application.id, state.userId);
@@ -430,7 +435,7 @@ export class AutoFillNode {
                         });
 
                         // Dispatch submission confirmation email to authenticated user
-                        try {
+                        if (candidateEmail) try {
                             const confCode = confirmationId || "VERIFIED-AGENTIC-AUTOFILL";
                             await emailService.sendApplicationStatusAlert({
                                 to: candidateEmail,
@@ -583,10 +588,32 @@ export class AutoFillNode {
         profile: CandidateContext,
         state: AgentStateType,
         job: any,
+        applicationId?: string,
     ): Promise<{ filledCount: number; unverifiedQuestions: UnverifiedSensitiveField[] }> {
         let filledCount = 0;
         const unverifiedQuestions: UnverifiedSensitiveField[] = [];
         const inputs = await page.$$("input, select, textarea");
+
+        const resolvedAnswers = new Map<string, string>();
+        if (applicationId) {
+            try {
+                const actions = await prisma.humanAction.findMany({
+                    where: { applicationId, resolvedAt: { not: null } },
+                    orderBy: { resolvedAt: "asc" },
+                });
+                for (const action of actions) {
+                    const ans = action.answers as Record<string, unknown> | null;
+                    if (!ans || typeof ans !== "object") continue;
+                    for (const [k, v] of Object.entries(ans)) {
+                        if (v !== undefined && v !== null && String(v).trim()) {
+                            resolvedAnswers.set(k.toLowerCase().trim(), String(v).trim());
+                        }
+                    }
+                }
+            } catch {
+                // Safe fallback in mocked tests
+            }
+        }
 
         for (const el of inputs) {
             try {
@@ -621,6 +648,19 @@ export class AutoFillNode {
 
                 // Skip navigation/submit words
                 if (/submit|continue|next|review|search/i.test(searchKey) && tag !== "textarea") {
+                    continue;
+                }
+
+                // 2.5 Use resolved human checkpoint answer directly if available
+                const selectorKey = (id ? `#${id}` : name ? `input[name="${name}"]` : "").toLowerCase();
+                const directHumanAnswer =
+                    resolvedAnswers.get(id.toLowerCase()) ||
+                    resolvedAnswers.get(name.toLowerCase()) ||
+                    resolvedAnswers.get(labelText.toLowerCase().trim()) ||
+                    (selectorKey ? resolvedAnswers.get(selectorKey) : undefined);
+                if (directHumanAnswer) {
+                    await this.setInputValue(el, tag, type, directHumanAnswer);
+                    filledCount++;
                     continue;
                 }
 
