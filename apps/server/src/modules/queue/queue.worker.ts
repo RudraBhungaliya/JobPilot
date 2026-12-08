@@ -32,6 +32,7 @@ class QueueWorker {
     logger.info(`[QueueWorker] 🚀 Persistent Queue Worker started [${this.workerId}]`);
     // Immediately unlock any abandoned queue locks from previous crashed process
     applicationQueueService.reclaimStaleLocks(0).catch(() => {});
+    queueService.reclaimStaleRunningJobs(0).catch(() => {});
     this.scheduleNextPoll();
   }
 
@@ -87,7 +88,8 @@ class QueueWorker {
       // Ignore if database schema or table is not ready
     }
 
-    // 2. Check general Agent Queue
+    // 2. Check general Agent Queue (reclaim stale RUNNING locks first)
+    await queueService.reclaimStaleRunningJobs().catch(() => 0);
     const jobs = await queueService.getPendingJobs();
     if (jobs.length === 0) return false;
 

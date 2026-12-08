@@ -840,7 +840,7 @@ class LiveAtsService {
         if (lever.status === "fulfilled") allJobs.push(...lever.value);
         if (workday.status === "fulfilled") allJobs.push(...workday.value);
         if (webScraped.status === "fulfilled") allJobs.push(...webScraped.value);
-        allJobs.push(...BENGALURU_SDE_INTERN_OPENINGS);
+        allJobs.push(...this.filterJobs(BENGALURU_SDE_INTERN_OPENINGS, input));
         const unique = new Map<string, SourceJob>();
         for (const job of allJobs) unique.set(job.url.toLowerCase().replace(/\/$/, ""), job);
         return Array.from(unique.values());

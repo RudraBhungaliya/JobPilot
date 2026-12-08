@@ -9,6 +9,7 @@ import notificationService from "../../notification/notification.service.js";
 import emailService from "../../notification/email.service.js";
 import { prisma } from "@jobpilot/database";
 import applicationService from "../../application/application.service.js";
+import checkpointService from "../../../core/checkpoint/checkpoint.service.js";
 
 import type { AgentStateType, AgentStateUpdate } from "../graph/state.js";
 
@@ -193,6 +194,7 @@ class ApplyNode {
             fields,
             state.userId,
             state.resume.id,
+            application.id,
           );
 
           // Check for outsider / custom required fields that candidate profile lacks
@@ -468,6 +470,21 @@ class ApplyNode {
 
       // Stop further sequential processing if user action is needed
       if (requiresUserAction) {
+        if (state.threadId) {
+          await checkpointService.save({
+            threadId: state.threadId,
+            namespace: "apply",
+            node: "apply",
+            state: {
+              ...state,
+              application: applications[0],
+              applications,
+              plannerAction: "WAITING_FOR_USER",
+            },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }).catch(() => {});
+        }
         break;
       }
     }

@@ -1,118 +1,197 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @layer base {
   :root {
-    --bg-page: #0b0f17;
-    --bg-canvas: #0e1422;
-    --bg-surface: #121827;
-    --bg-surface-elevated: #172033;
-    --bg-subtle: #1a2337;
-    --bg-muted: #242f47;
-    --border-subtle: #1e293b;
-    --border-strong: #334155;
-    --border-focus: #10b981;
-    --border-glow: rgba(16, 185, 129, 0.2);
+    --color-primary: #0071E3;
+    --color-secondary: #2997FF;
+    --color-tertiary: #0066CC;
+    --color-neutral: #F5F5F7;
+    --color-surface: #FFFFFF;
+    --color-on-surface: #1D1D1F;
+    --color-error: #D93025;
+    --color-border: #E5E7EB;
+    --color-muted: #6E6E73;
 
-    --text-primary: #f8fafc;
-    --text-secondary: #cbd5e1;
-    --text-muted: #94a3b8;
-    --text-tertiary: #64748b;
+    --bg-page: #F5F5F7;
+    --bg-canvas: #F5F5F7;
+    --bg-surface: #FFFFFF;
+    --bg-surface-elevated: #FFFFFF;
+    --bg-subtle: #F5F5F7;
+    --bg-muted: #E5E7EB;
+    --border-subtle: #E5E7EB;
+    --border-strong: #D1D5DB;
+    --border-focus: #0071E3;
 
-    --brand-primary: #10b981;
-    --brand-glow: rgba(16, 185, 129, 0.15);
-    --accent-emerald: #10b981;
-    --accent-emerald-light: #34d399;
-    --accent-emerald-dark: #059669;
-    --accent-emerald-subtle: rgba(16, 185, 129, 0.1);
-    --accent-blue: #3b82f6;
-    --accent-amber: #f59e0b;
-    --accent-purple: #8b5cf6;
-    --accent-rose: #f43f5e;
-    --accent-cyan: #06b6d4;
+    --text-primary: #1D1D1F;
+    --text-secondary: #424245;
+    --text-muted: #6E6E73;
+    --text-tertiary: #86868B;
+
+    --brand-primary: #0071E3;
+    --brand-secondary: #2997FF;
+    --brand-tertiary: #0066CC;
+
+    --accent-emerald: #34C759;
+    --accent-emerald-light: #30D158;
+    --accent-emerald-dark: #248A3D;
+    --accent-blue: #0071E3;
+    --accent-amber: #FF9500;
+    --accent-purple: #AF52DE;
+    --accent-rose: #D93025;
   }
 
   * {
-    border-color: var(--border-subtle);
+    border-color: #E5E7EB;
   }
 
   body {
-    background-color: var(--bg-page);
-    color: var(--text-primary);
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    letter-spacing: -0.012em;
+    background-color: #F5F5F7;
+    color: #1D1D1F;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     min-height: 100vh;
   }
 
   ::selection {
-    background-color: rgba(16, 185, 129, 0.25);
-    color: #ffffff;
+    background-color: rgba(0, 113, 227, 0.2);
+    color: #0071E3;
   }
 }
 
-/* Production-grade polished surfaces */
-.surface-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.2), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
+/* Apple Clean Light Design System Components */
+
+/* Primary Button - Pill shaped, solid Apple Blue */
+.btn-primary {
+  background-color: #0071E3;
+  color: #FFFFFF;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  border-radius: 9999px;
+  padding: 11px 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+  border: none;
 }
 
-.surface-hover {
-  transition: all 0.15s ease-in-out;
+.btn-primary:hover:not(:disabled) {
+  background-color: #2997FF;
+  color: #FFFFFF;
 }
 
-.surface-hover:hover {
-  background: var(--bg-surface-elevated);
-  border-color: #334155;
-  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.input-base {
-  background: #0d1322;
-  border: 1px solid #1e293b;
-  border-radius: 8px;
-  color: var(--text-primary);
-  font-size: 13px;
+/* Secondary Button - Outlined or subtle pill */
+.btn-secondary {
+  background-color: #FFFFFF;
+  color: #1D1D1F;
+  border: 1px solid #E5E7EB;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  border-radius: 9999px;
+  padding: 10px 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background-color: #F5F5F7;
+  border-color: #D1D5DB;
+  color: #1D1D1F;
+}
+
+/* Tertiary Button - Text link */
+.btn-tertiary {
+  background-color: transparent;
+  color: #0066CC;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  border: none;
+  transition: opacity 0.15s ease;
+}
+
+.btn-tertiary:hover {
+  text-decoration: underline;
+  opacity: 0.85;
+}
+
+/* Surface Cards - Flat, crisp border, light neutral */
+.apple-card {
+  background-color: #FFFFFF;
+  color: #1D1D1F;
+  border: 1px solid #E5E7EB;
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+}
+
+/* Inputs */
+.apple-input {
+  background-color: #FFFFFF;
+  color: #1D1D1F;
+  border: 1px solid #E5E7EB;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 14px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.input-base:focus {
+.apple-input:focus {
   outline: none;
-  border-color: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+  border-color: #0071E3;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15);
 }
 
-/* Minimal dark scrollbar */
+/* Chips / Badges */
+.apple-chip {
+  background-color: #F5F5F7;
+  color: #1D1D1F;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  border-radius: 9999px;
+  padding: 5px 12px;
+  border: 1px solid #E5E7EB;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Minimal light scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0f17;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #D1D5DB;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
-}
-
-/* Polished card shadows */
-.shadow-card {
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.25), 0 1px 2px -1px rgba(0, 0, 0, 0.15);
-}
-
-.shadow-card-md {
-  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.3), 0 2px 4px -1px rgba(0, 0, 0, 0.2);
-}
-
-.shadow-card-lg {
-  box-shadow: 0 10px 25px -3px rgba(0, 0, 0, 0.4), 0 4px 6px -2px rgba(0, 0, 0, 0.2);
+  background: #9CA3AF;
 }

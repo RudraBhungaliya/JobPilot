@@ -31,7 +31,9 @@ class ResumeUploadTool {
           const uploadBtn = this._locator(page, 'button, [role="button"], a').filter({ hasText: /upload|browse|choose.*file|select.*file|attach.*resume/i });
           if (await uploadBtn.first().isVisible().catch(() => false)) {
             await uploadBtn.first().click().catch(() => {});
-            await page.waitForTimeout(500);
+            if (typeof (page as any).waitForTimeout === "function") {
+              await page.waitForTimeout(500);
+            }
           }
           const count2 = await this._locator(page, 'input[type="file"]').count();
           if (count2 === 0) {

@@ -127,10 +127,10 @@ export class ApplicationQueueService {
                 },
             });
 
-            // 2. Find highest priority available job
+            // 2. Find highest priority available job (including due RETRYING jobs)
             const candidate = await prisma.applicationQueue.findFirst({
                 where: {
-                    status: "QUEUED",
+                    status: { in: ["QUEUED", "RETRYING"] },
                     availableAt: { lte: now },
                     OR: [{ lockedAt: null }, { lockedAt: { lt: staleThreshold } }],
                 },
@@ -154,7 +154,7 @@ export class ApplicationQueueService {
             const claimed = await prisma.applicationQueue.updateMany({
                 where: {
                     id: candidate.id,
-                    status: "QUEUED",
+                    status: { in: ["QUEUED", "RETRYING"] },
                 },
                 data: {
                     status: "PROCESSING",

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { prisma } from "@jobpilot/database";
 
 import { agentGraph } from "./graph/graph.js";
 import agentRepository from "./agent.repository.js";
 import resumeService from "../resume/resume.service.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
+import { checkpointService } from "../../core/checkpoint/index.js";
 
 import type {
     AgentResume,
@@ -73,14 +75,67 @@ class AgentService {
         }
 
         try {
+            let initialState: Record<string, any> = {
+                threadId,
+                userId: input.userId,
+                query: input.query,
+                resumeId,
+                resume,
+            };
+
+            if (existingThreadId) {
+                try {
+                    const savedCheckpoint = await checkpointService.get(threadId);
+                    const saved = savedCheckpoint?.state as Record<string, any> | undefined;
+                    if (saved && typeof saved === "object") {
+                        let restoredApplication = saved.application;
+                        let restoredPlannerAction = saved.plannerAction;
+                        let restoredAutofillCompleted = Boolean(saved.autofillCompleted);
+
+                        if (restoredApplication?.id) {
+                            const dbApp = await prisma.application.findUnique({
+                                where: { id: restoredApplication.id },
+                                select: { id: true, status: true },
+                            }).catch(() => null);
+                            if (dbApp) {
+                                restoredApplication = { id: dbApp.id, status: dbApp.status };
+                            }
+                        }
+
+                        if (restoredApplication?.status === "RESUMED" || restoredPlannerAction === "WAITING_FOR_USER") {
+                            const selected = Array.isArray(saved.selectedJobs) ? saved.selectedJobs : [];
+                            const isWebScrape = selected.some((j: any) => j?.source === "web_scraper" || j?.platform === "web");
+                            restoredPlannerAction = isWebScrape ? "AUTO_FILL" : "APPLY";
+                            restoredAutofillCompleted = false;
+                        }
+
+                        initialState = {
+                            ...initialState,
+                            jobs: Array.isArray(saved.jobs) ? saved.jobs : [],
+                            selectedJobs: Array.isArray(saved.selectedJobs) ? saved.selectedJobs : [],
+                            resumeId: saved.resumeId || resumeId,
+                            resume: saved.resume || resume,
+                            application: restoredApplication,
+                            applications: Array.isArray(saved.applications) ? saved.applications : [],
+                            evaluated: Boolean(saved.evaluated),
+                            ranked: Boolean(saved.ranked),
+                            scrapingCompleted: Boolean(saved.scrapingCompleted),
+                            autofillCompleted: restoredAutofillCompleted,
+                            tailoringInstructions: Array.isArray(saved.tailoringInstructions) ? saved.tailoringInstructions : [],
+                            history: Array.isArray(saved.history)
+                                ? [...saved.history, `Checkpoint restored for thread ${threadId}.`]
+                                : [],
+                            errors: [],
+                            ...(restoredPlannerAction ? { plannerAction: restoredPlannerAction } : {}),
+                        };
+                    }
+                } catch {
+                    // Proceed with fresh state if checkpoint snapshot cannot be loaded
+                }
+            }
+
             const result = await agentGraph.invoke(
-                {
-                    threadId,
-                    userId: input.userId,
-                    query: input.query,
-                    resumeId,
-                    resume,
-                },
+                initialState,
                 {
                     configurable: {
                         thread_id: threadId,
@@ -112,6 +167,19 @@ class AgentService {
                 history,
                 errors,
             });
+
+            if (status === "COMPLETED") {
+                await checkpointService.delete(threadId).catch(() => {});
+            } else {
+                await checkpointService.save({
+                    threadId,
+                    namespace: "agent",
+                    node: result.plannerAction || "planner",
+                    state: result,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                }).catch(() => {});
+            }
 
             if (status === "COMPLETED") {
                 await auditService.create(input.userId, {

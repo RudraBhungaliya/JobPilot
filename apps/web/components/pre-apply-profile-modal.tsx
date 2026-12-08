@@ -102,50 +102,25 @@ export function PreApplyProfileModal({
   targetJob,
   onConfirmApply,
 }: PreApplyProfileModalProps) {
-  const [formData, setFormData] = useState<PreApplyProfileData>(() => buildInitialProfileData(profile));
-  const [skillsInput, setSkillsInput] = useState(() => (formData.skills || []).join(", "));
+  if (!isOpen) return null;
+
+  const [formData, setFormData] = useState<PreApplyProfileData>(() =>
+    buildInitialProfileData(profile)
+  );
+
+  const [skillsInput, setSkillsInput] = useState<string>(
+    Array.isArray(formData.skills) ? formData.skills.join(", ") : ""
+  );
+
   const [activeTab, setActiveTab] = useState<"education" | "experience" | "identity" | "preferences">("education");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Sync state when profile reference changes externally
-  const [lastProfileRef, setLastProfileRef] = useState(profile);
-  if (profile !== lastProfileRef) {
-    setLastProfileRef(profile);
-    const initial = buildInitialProfileData(profile);
-    setFormData(initial);
-    setSkillsInput((initial.skills || []).join(", "));
-  }
-
-  if (!isOpen) return null;
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setIsSubmitting(true);
     setErrorMessage(null);
 
-    // Validate required fields
-    if (!formData.firstName.trim() || !formData.lastName.trim()) {
-      setActiveTab("identity");
-      setErrorMessage("Please enter your candidate First and Last name.");
-      return;
-    }
-    if (!formData.email.trim() || !formData.phone.trim()) {
-      setActiveTab("identity");
-      setErrorMessage("Please enter your contact Email and Phone number.");
-      return;
-    }
-    if (!formData.institution.trim() || !formData.highestDegree.trim()) {
-      setActiveTab("education");
-      setErrorMessage("Education History (Institution & Degree) is required before applying so ATS loops don't get interrupted.");
-      return;
-    }
-    if (!formData.currentCompany.trim() || !formData.currentTitle.trim()) {
-      setActiveTab("experience");
-      setErrorMessage("Work Experience (Company & Role) is required before applying.");
-      return;
-    }
-
-    setIsSubmitting(true);
     try {
       const parsedSkills = skillsInput
         .split(",")
@@ -221,32 +196,32 @@ export function PreApplyProfileModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col rounded-2xl border border-white/10 bg-[#0d1017] shadow-2xl text-zinc-100 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/30 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="relative w-full max-w-2xl max-h-[92vh] flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl text-[#1D1D1F] overflow-hidden">
         {/* Top Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08] bg-white/[0.02]">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E7EB] bg-white">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-              <User size={18} />
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#0071E3]/10 text-[#0071E3]">
+              <User size={19} />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-semibold text-white">
+                <h2 className="text-base font-semibold text-[#1D1D1F] tracking-tight">
                   Candidate Profile & Pre-Apply Setup
                 </h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-400 border border-emerald-500/20">
-                  <ShieldCheck size={11} />
-                  Vault Saved Once
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#34C759]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#248A3D] border border-[#34C759]/25">
+                  <ShieldCheck size={12} />
+                  Vault Saved
                 </span>
               </div>
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-[#6E6E73] mt-0.5">
                 Provide your details before applying so JobPilot runs continuously without stopping for education or experience checkpoints.
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+            className="rounded-full p-2 text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -254,16 +229,16 @@ export function PreApplyProfileModal({
 
         {/* Target Job Banner (if applicable) */}
         {targetJob && (
-          <div className="flex items-center justify-between px-6 py-2.5 bg-blue-500/10 border-b border-blue-500/20 text-xs">
+          <div className="flex items-center justify-between px-6 py-3 bg-[#F5F5F7] border-b border-[#E5E7EB] text-xs">
             <div className="flex items-center gap-2">
-              <Building size={14} className="text-blue-400" />
-              <span className="text-zinc-300">
-                Applying to: <strong className="text-white">{targetJob.title}</strong> at{" "}
-                <strong className="text-blue-300">{targetJob.company}</strong>
+              <Building size={14} className="text-[#0071E3]" />
+              <span className="text-[#6E6E73]">
+                Applying to: <strong className="text-[#1D1D1F]">{targetJob.title}</strong> at{" "}
+                <strong className="text-[#0071E3]">{targetJob.company}</strong>
               </span>
             </div>
             {targetJob.atsProvider && (
-              <span className="font-mono text-[10px] uppercase text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
+              <span className="font-mono text-[10px] uppercase font-semibold text-[#0071E3] bg-[#0071E3]/10 px-2.5 py-0.5 rounded-full border border-[#0071E3]/20">
                 {targetJob.atsProvider}
               </span>
             )}
@@ -271,79 +246,79 @@ export function PreApplyProfileModal({
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-white/[0.08] px-6 text-xs gap-4 bg-[#0a0c12]">
+        <div className="flex border-b border-[#E5E7EB] px-6 text-xs gap-6 bg-white">
           <button
             type="button"
             onClick={() => setActiveTab("education")}
-            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 ${
+            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 cursor-pointer ${
               activeTab === "education"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-[#0071E3] text-[#0071E3] font-semibold"
+                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
             }`}
           >
-            <GraduationCap size={14} />
+            <GraduationCap size={15} />
             <span>Education History *</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("experience")}
-            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 ${
+            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 cursor-pointer ${
               activeTab === "experience"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-[#0071E3] text-[#0071E3] font-semibold"
+                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
             }`}
           >
-            <Briefcase size={14} />
+            <Briefcase size={15} />
             <span>Work Experience *</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("identity")}
-            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 ${
+            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 cursor-pointer ${
               activeTab === "identity"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-[#0071E3] text-[#0071E3] font-semibold"
+                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
             }`}
           >
-            <User size={14} />
+            <User size={15} />
             <span>Identity & Contact</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("preferences")}
-            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 ${
+            className={`flex items-center gap-1.5 py-3 font-medium transition-colors border-b-2 cursor-pointer ${
               activeTab === "preferences"
-                ? "border-blue-500 text-blue-400"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
+                ? "border-[#0071E3] text-[#0071E3] font-semibold"
+                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
             }`}
           >
-            <Layers size={14} />
+            <Layers size={15} />
             <span>Skills & Links</span>
           </button>
         </div>
 
         {/* Error message */}
         {errorMessage && (
-          <div className="mx-6 mt-4 flex items-center gap-2 rounded-lg bg-rose-500/10 border border-rose-500/20 px-3.5 py-2 text-xs text-rose-400">
-            <AlertCircle size={14} className="shrink-0" />
+          <div className="mx-6 mt-4 flex items-center gap-2 rounded-xl bg-[#D93025]/10 border border-[#D93025]/20 px-4 py-2.5 text-xs text-[#D93025]">
+            <AlertCircle size={15} className="shrink-0" />
             <span>{errorMessage}</span>
           </div>
         )}
 
         {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5 bg-white">
           {/* TAB 1: EDUCATION HISTORY */}
           {activeTab === "education" && (
             <div className="space-y-4 text-xs animate-in fade-in duration-150">
-              <div className="rounded-xl border border-blue-500/20 bg-blue-500/5 p-3.5 text-blue-300">
-                <p className="font-medium">🎓 ATS Education Verification</p>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 text-[#1D1D1F]">
+                <p className="font-semibold text-sm">🎓 ATS Education Verification</p>
+                <p className="text-xs text-[#6E6E73] mt-1">
                   Greenhouse and Lever require university credentials. Filling this now prevents checkpoint pauses across all future applications.
                 </p>
               </div>
 
               <div>
-                <label className="text-zinc-300 block mb-1.5 font-medium">
+                <label className="text-[#1D1D1F] block mb-1.5 font-medium">
                   Institution / College / University *
                 </label>
                 <input
@@ -351,51 +326,51 @@ export function PreApplyProfileModal({
                   placeholder="e.g. Pandit Deendayal Energy University, Gandhinagar"
                   value={formData.institution}
                   onChange={(e) => setFormData({ ...formData, institution: e.target.value })}
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   required
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Degree Program *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Degree Program *</label>
                   <input
                     type="text"
                     placeholder="e.g. B.Tech Computer Science & Engineering"
                     value={formData.highestDegree}
                     onChange={(e) => setFormData({ ...formData, highestDegree: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Field of Study / Major</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Field of Study / Major</label>
                   <input
                     type="text"
                     placeholder="e.g. Computer Science and Engineering"
                     value={formData.fieldOfStudy}
                     onChange={(e) => setFormData({ ...formData, fieldOfStudy: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Graduation Year</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Graduation Year</label>
                   <input
                     type="text"
                     placeholder="e.g. 2028"
                     value={formData.graduationYear}
                     onChange={(e) => setFormData({ ...formData, graduationYear: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Status</label>
-                  <div className="rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-300 flex items-center justify-between">
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Status</label>
+                  <div className="rounded-lg border border-[#E5E7EB] bg-[#F5F5F7] p-3 text-[#1D1D1F] flex items-center justify-between">
                     <span>Currently Enrolled / In Progress</span>
-                    <CheckCircle2 size={15} className="text-emerald-400" />
+                    <CheckCircle2 size={16} className="text-[#34C759]" />
                   </div>
                 </div>
               </div>
@@ -405,40 +380,40 @@ export function PreApplyProfileModal({
           {/* TAB 2: WORK EXPERIENCE */}
           {activeTab === "experience" && (
             <div className="space-y-4 text-xs animate-in fade-in duration-150">
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3.5 text-indigo-300">
-                <p className="font-medium">💼 Candidate Work Experience</p>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 text-[#1D1D1F]">
+                <p className="font-semibold text-sm">💼 Candidate Work Experience</p>
+                <p className="text-xs text-[#6E6E73] mt-1">
                   Autofills current employment and years of experience on company career forms.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Current Role / Title *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Current Role / Title *</label>
                   <input
                     type="text"
                     placeholder="e.g. SDE Intern"
                     value={formData.currentTitle}
                     onChange={(e) => setFormData({ ...formData, currentTitle: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Company Name *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Company Name *</label>
                   <input
                     type="text"
                     placeholder="e.g. nopCypher"
                     value={formData.currentCompany}
                     onChange={(e) => setFormData({ ...formData, currentCompany: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-zinc-300 block mb-1.5 font-medium">Total Years of Experience</label>
+                <label className="text-[#1D1D1F] block mb-1.5 font-medium">Total Years of Experience</label>
                 <input
                   type="number"
                   step="0.5"
@@ -446,12 +421,12 @@ export function PreApplyProfileModal({
                   max="40"
                   value={formData.yearsOfExperience}
                   onChange={(e) => setFormData({ ...formData, yearsOfExperience: Number(e.target.value) })}
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                 />
               </div>
 
               <div>
-                <label className="text-zinc-300 block mb-1.5 font-medium">
+                <label className="text-[#1D1D1F] block mb-1.5 font-medium">
                   Experience Summary / Key Responsibilities
                 </label>
                 <textarea
@@ -459,7 +434,7 @@ export function PreApplyProfileModal({
                   placeholder="e.g. SDE Intern @nopCypher. Working on full-stack web applications, TypeScript backend services, and automated distributed pipelines."
                   value={formData.experienceDescription}
                   onChange={(e) => setFormData({ ...formData, experienceDescription: e.target.value })}
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 placeholder:text-zinc-600 focus:border-blue-500 focus:outline-none resize-none"
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none resize-none transition"
                 />
               </div>
             </div>
@@ -470,22 +445,22 @@ export function PreApplyProfileModal({
             <div className="space-y-4 text-xs animate-in fade-in duration-150">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">First Name *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">First Name *</label>
                   <input
                     type="text"
                     value={formData.firstName}
                     onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Last Name *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Last Name *</label>
                   <input
                     type="text"
                     value={formData.lastName}
                     onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
@@ -493,22 +468,22 @@ export function PreApplyProfileModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Contact Email *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Contact Email *</label>
                   <input
                     type="email"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Phone Number *</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Phone Number *</label>
                   <input
                     type="tel"
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     required
                   />
                 </div>
@@ -516,21 +491,21 @@ export function PreApplyProfileModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">City</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">City</label>
                   <input
                     type="text"
                     value={formData.city}
                     onChange={(e) => setFormData({ ...formData, city: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Country</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Country</label>
                   <input
                     type="text"
                     value={formData.country}
                     onChange={(e) => setFormData({ ...formData, country: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
               </div>
@@ -541,7 +516,7 @@ export function PreApplyProfileModal({
           {activeTab === "preferences" && (
             <div className="space-y-4 text-xs animate-in fade-in duration-150">
               <div>
-                <label className="text-zinc-300 block mb-1.5 font-medium">
+                <label className="text-[#1D1D1F] block mb-1.5 font-medium">
                   Technical Skills (Comma separated)
                 </label>
                 <input
@@ -549,38 +524,38 @@ export function PreApplyProfileModal({
                   placeholder="TypeScript, React, Node.js, Next.js, PostgreSQL, C++"
                   value={skillsInput}
                   onChange={(e) => setSkillsInput(e.target.value)}
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">LinkedIn Profile URL</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">LinkedIn Profile URL</label>
                   <input
                     type="url"
                     value={formData.linkedin}
                     onChange={(e) => setFormData({ ...formData, linkedin: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">GitHub Profile URL</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">GitHub Profile URL</label>
                   <input
                     type="url"
                     value={formData.github}
                     onChange={(e) => setFormData({ ...formData, github: e.target.value })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Work Mode Preference</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Work Mode Preference</label>
                   <select
                     value={formData.workMode}
                     onChange={(e) => setFormData({ ...formData, workMode: e.target.value as any })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   >
                     <option value="HYBRID">Hybrid</option>
                     <option value="REMOTE">Remote</option>
@@ -588,12 +563,12 @@ export function PreApplyProfileModal({
                   </select>
                 </div>
                 <div>
-                  <label className="text-zinc-300 block mb-1.5 font-medium">Notice Period (Days)</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Notice Period (Days)</label>
                   <input
                     type="number"
                     value={formData.noticePeriodDays}
                     onChange={(e) => setFormData({ ...formData, noticePeriodDays: Number(e.target.value) })}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#141722] p-2.5 text-zinc-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
               </div>
@@ -601,16 +576,16 @@ export function PreApplyProfileModal({
           )}
 
           {/* Action buttons inside form */}
-          <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
-            <div className="text-[11px] text-zinc-400">
-              Details saved to permanent database vault for all loops.
+          <div className="pt-4 border-t border-[#E5E7EB] flex items-center justify-between gap-3">
+            <div className="text-[12px] text-[#6E6E73]">
+              Saved to your permanent profile vault.
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+                className="px-5 py-2.5 rounded-full text-[14px] font-medium text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition cursor-pointer"
               >
                 Cancel
               </button>
@@ -618,14 +593,14 @@ export function PreApplyProfileModal({
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-medium text-white shadow-sm hover:bg-emerald-500 active:scale-[0.98] transition-all disabled:opacity-50"
+                className="flex items-center gap-2 rounded-full bg-[#0071E3] hover:bg-[#2997FF] active:scale-[0.98] px-6 py-2.5 text-[14px] font-medium text-white transition disabled:opacity-50 cursor-pointer shadow-sm"
               >
                 {isSubmitting ? (
-                  <span>Saving to Vault & Queueing...</span>
+                  <span>Saving & Queueing...</span>
                 ) : (
                   <>
                     <span>Save to Vault & Start Auto-Apply</span>
-                    <ArrowRight size={14} />
+                    <ArrowRight size={15} />
                   </>
                 )}
               </button>

@@ -35,7 +35,11 @@ export function generateRefreshToken(payload: JwtPayload): string {
 }
 
 export function verifyAccessToken(token: string): JwtPayload {
-    return jwt.verify(token, getAccessTokenSecret()) as JwtPayload;
+    const payload = jwt.verify(token, getAccessTokenSecret()) as any;
+    if (payload.purpose === "checkpoint_access") {
+        throw new Error("Scoped checkpoint token cannot be used as an access token.");
+    }
+    return payload as JwtPayload;
 }
 
 export function verifyRefreshToken(token: string): JwtPayload {

@@ -13,12 +13,16 @@ export interface ATSFormField {
 
 export interface ATSExecutionContext {
     userId: string;
+    applicationId?: string;
     jobId: string;
     jobTitle: string;
     companyName: string;
     url: string;
     resumeId?: string;
     resumeFilePath?: string;
+    resumeOriginalName?: string;
+    resumeBuffer?: Uint8Array;
+    resumeContentType?: string;
     candidateProfile?: any;
 }
 
@@ -172,12 +176,24 @@ export abstract class BaseATSAdapter {
      */
     async runFormPipeline(page: Page, context: ATSExecutionContext): Promise<ATSExecutionResult> {
         const { default: formTool } = await import("../../agent/tools/form.tool.js");
+        let resumeBuffer = context.resumeBuffer;
+        if (!resumeBuffer && context.resumeFilePath && !/^https?:\/\//i.test(context.resumeFilePath)) {
+            try {
+                const fs = await import("node:fs/promises");
+                resumeBuffer = await fs.readFile(context.resumeFilePath);
+            } catch {
+                // Handled downstream by ResumeUploadTool
+            }
+        }
         const result = await formTool.completeApplication(page, {
             userId: context.userId,
+            applicationId: context.applicationId,
             resumeId: context.resumeId,
             resume: {
                 fileUrl: context.resumeFilePath,
-                originalName: "resume.pdf",
+                originalName: context.resumeOriginalName || "resume.pdf",
+                buffer: resumeBuffer,
+                contentType: context.resumeContentType || "application/pdf",
             },
         });
 
