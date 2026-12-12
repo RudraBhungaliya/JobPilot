@@ -1,6 +1,5 @@
 import type { Request, Response } from "express";
 import fs from "node:fs/promises";
-import { prisma } from "@jobpilot/database";
 import resumeService from "./resume.service.js";
 import resumeParserService from "./resume-parser.service.js";
 import { uploadResumeSchema } from "./resume.validators.js";
@@ -41,11 +40,6 @@ class ResumeController {
             });
         }
 
-        // 1. Extract text from uploaded resume
-        const extractedText = await resumeParserService.extractTextFromFile(file.path);
-        const parsedData = await resumeParserService.parseText(extractedText);
-
-        // 2. Create resume in DB
         const resume = await resumeService.createResume(
             req.user.id,
             body,
@@ -54,20 +48,15 @@ class ResumeController {
             file.path
         );
 
-        // 3. Update resume extracted text & status
-        await prisma.resume.update({
-            where: { id: resume.id },
-            data: {
-                extractedText: extractedText.slice(0, 10000),
-                status: "READY",
-            },
-        });
+        const extractedText = (resume.extractedText || "").slice(0, 12000);
+        const parsedData = await resumeParserService.parseText(extractedText);
 
         return res.status(201).json({
             success: true,
             data: {
                 resume,
                 extracted: parsedData,
+                profileUpdates: parsedData,
             },
         });
     }

@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 class ResumeExtractor {
-  async extract(filePath: string, originalName: string): Promise<string> {
-    const extension = path.extname(originalName).toLowerCase();
+  async extract(filePath: string, originalName?: string): Promise<string> {
+    const extension = path.extname(originalName || filePath).toLowerCase();
 
     if (extension === ".pdf") {
       const pdfParseModule: any = await import("pdf-parse");
@@ -18,12 +18,20 @@ class ResumeExtractor {
         text = res.text || "";
       } else if (pdfParseModule.PDFParse) {
         const parser = new pdfParseModule.PDFParse({ data: buffer });
-        const res = await parser.getText();
-        text = (typeof res === "string" ? res : res?.text) || "";
+        try {
+          const res = await parser.getText();
+          text = (typeof res === "string" ? res : res?.text) || "";
+        } finally {
+          await parser.destroy?.().catch(() => {});
+        }
       } else if (pdfParseModule.default?.PDFParse) {
         const parser = new pdfParseModule.default.PDFParse({ data: buffer });
-        const res = await parser.getText();
-        text = (typeof res === "string" ? res : res?.text) || "";
+        try {
+          const res = await parser.getText();
+          text = (typeof res === "string" ? res : res?.text) || "";
+        } finally {
+          await parser.destroy?.().catch(() => {});
+        }
       }
       return text.trim();
     }
