@@ -1051,26 +1051,42 @@ export default function Home() {
       .map((s) => (typeof s === "string" ? s : s?.name || ""))
       .filter(Boolean);
 
+    const parsedExperiences = Array.isArray(extData.experiences) && extData.experiences.length > 0
+      ? extData.experiences
+      : profile.experiences;
+    const parsedEducations = Array.isArray(extData.educations) && extData.educations.length > 0
+      ? extData.educations
+      : profile.educations;
+    const firstExp = Array.isArray(parsedExperiences) && parsedExperiences.length > 0 ? parsedExperiences[0] : null;
+    const firstEdu = Array.isArray(parsedEducations) && parsedEducations.length > 0 ? parsedEducations[0] : null;
+
     const updatedProfile: CandidateProfile = {
+      ...profile,
       firstName: extData.firstName || profile.firstName,
       lastName: extData.lastName || profile.lastName,
+      preferredName: extData.firstName || profile.preferredName,
       email: extData.email || profile.email,
       phone: extData.phone || profile.phone,
       city: extData.city || profile.city,
-      currentTitle: extData.currentTitle || profile.currentTitle,
-      currentCompany: extData.currentCompany || profile.currentCompany,
+      country: extData.country || profile.country,
+      summary: extData.summary || profile.summary,
+      currentTitle: extData.currentTitle || firstExp?.title || profile.currentTitle,
+      currentCompany: extData.currentCompany || firstExp?.company || profile.currentCompany,
       yearsOfExperience:
         typeof extData.yearsOfExperience === "number" && extData.yearsOfExperience > 0
           ? extData.yearsOfExperience
           : profile.yearsOfExperience,
-      expectedSalaryLPA: profile.expectedSalaryLPA,
-      currentSalaryLPA: profile.currentSalaryLPA,
-      noticePeriodDays: profile.noticePeriodDays,
-      workMode: profile.workMode,
       github: extData.github || profile.github,
       linkedin: extData.linkedin || profile.linkedin,
       portfolio: extData.portfolio || profile.portfolio,
+      leetcode: extData.leetcode || profile.leetcode,
       skills: parsedSkillNames.length > 0 ? parsedSkillNames : profile.skills,
+      experiences: parsedExperiences,
+      educations: parsedEducations,
+      institution: firstEdu?.institution || profile.institution,
+      highestDegree: firstEdu?.degree || profile.highestDegree,
+      fieldOfStudy: firstEdu?.fieldOfStudy || profile.fieldOfStudy,
+      experienceDescription: firstExp?.description || profile.experienceDescription,
     };
 
     setProfile(updatedProfile);
@@ -1086,11 +1102,11 @@ export default function Home() {
     fetchLiveJobs(updatedProfile, targetQuery);
 
     showToast(
-      `✨ Resume parsed! Sourcing live openings tailored for ${updatedProfile.currentTitle || targetQuery}.`
+      `✨ Resume parsed (${sourceName})! Sourcing live openings tailored for ${updatedProfile.currentTitle || targetQuery}.`
     );
   };
 
-  // Upload and parse real file (.pdf, .docx, .txt) with AI
+  // Upload, persist, and parse real file (.pdf, .docx, .txt) with AI
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploadedFile = e.target.files?.[0];
     if (!uploadedFile) return;
@@ -1101,28 +1117,50 @@ export default function Home() {
     });
 
     setIsParsing(true);
-    showToast(`Analyzing ${uploadedFile.name}...`);
+    showToast(`Uploading & analyzing ${uploadedFile.name}...`);
 
     try {
       let extData: any = null;
 
-      const formData = new FormData();
-      formData.append("resume", uploadedFile);
-
+      // 1. Persist uploaded file & parse on backend so auto-apply has a genuine resume file
       try {
-        const previewRes = await fetch("/api/v1/resumes/preview", {
+        const persistForm = new FormData();
+        persistForm.append("resume", uploadedFile);
+        const persistRes = await fetch("/api/v1/resumes", {
           method: "POST",
-          body: formData,
+          body: persistForm,
         });
-
-        if (previewRes.ok) {
-          const previewJson = await previewRes.json();
-          if (previewJson?.data) {
-            extData = previewJson.data.aiParsed || previewJson.data.parsed;
+        if (persistRes.ok) {
+          const persistJson = await persistRes.json();
+          if (persistJson?.data) {
+            extData = persistJson.data.profileUpdates || persistJson.data.extracted;
+            fetchResumes();
           }
         }
       } catch (err) {
-        console.warn("Preview endpoint error, trying text fallback", err);
+        console.warn("Resume upload endpoint error, trying preview fallback", err);
+      }
+
+      // 2. Preview fallback if direct persistence endpoint returned no parsed payload
+      if (!extData) {
+        const previewForm = new FormData();
+        previewForm.append("resume", uploadedFile);
+
+        try {
+          const previewRes = await fetch("/api/v1/resumes/preview", {
+            method: "POST",
+            body: previewForm,
+          });
+
+          if (previewRes.ok) {
+            const previewJson = await previewRes.json();
+            if (previewJson?.data) {
+              extData = previewJson.data.aiParsed || previewJson.data.parsed;
+            }
+          }
+        } catch (err) {
+          console.warn("Preview endpoint error, trying text fallback", err);
+        }
       }
 
       if (!extData || (!extData.firstName && (!extData.skills || extData.skills.length === 0))) {

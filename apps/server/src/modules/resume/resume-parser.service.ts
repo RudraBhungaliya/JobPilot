@@ -1,6 +1,7 @@
-import fs from "fs/promises";
 import path from "path";
 import providerFactory from "../../core/llm/provider.factory.js";
+import resumeExtractor from "./resume.extractor.js";
+import resumeParser from "./resume.parser.js";
 
 export interface ExtractedResumeData {
     firstName?: string;
@@ -79,40 +80,9 @@ const COMMON_SKILLS_MAP: Record<string, { category: string; level: string }> = {
 };
 
 class ResumeParserService {
-    async extractTextFromFile(filePath: string): Promise<string> {
+    async extractTextFromFile(filePath: string, originalName?: string): Promise<string> {
         try {
-            const fileBuffer = await fs.readFile(filePath);
-            const ext = path.extname(filePath).toLowerCase();
-
-            if (ext === ".pdf") {
-                try {
-                    // eslint-disable-next-line @typescript-eslint/no-require-imports
-                    const pdfParseFn: any = (await import("pdf-parse" as any)).default || (await import("pdf-parse" as any));
-                    if (typeof pdfParseFn === "function") {
-                        const parsed = await pdfParseFn(fileBuffer);
-                        if (parsed && parsed.text && parsed.text.trim().length > 10) {
-                            return parsed.text;
-                        }
-                    }
-                } catch (pdfErr) {
-                    console.warn("[ResumeParser] PDF text extraction notice:", pdfErr);
-                }
-            }
-
-            if (ext === ".docx" || ext === ".doc") {
-                try {
-                    const mammoth = await import("mammoth");
-                    const result = await mammoth.extractRawText({ buffer: fileBuffer });
-                    if (result && result.value && result.value.trim().length > 10) {
-                        return result.value.trim();
-                    }
-                } catch (docErr) {
-                    console.warn("[ResumeParser] DOCX extraction notice:", docErr);
-                }
-            }
-
-            const utfText = fileBuffer.toString("utf-8");
-            return utfText.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, " ");
+            return await resumeExtractor.extract(filePath, originalName || path.basename(filePath));
         } catch (err) {
             console.error("[ResumeParser] Failed to extract text from file:", err);
             return "";
@@ -244,9 +214,10 @@ Return a JSON object with this exact schema:
             }
         }
 
-        // Skills extraction
+        // Skills extraction (combine section parser + keyword map)
         const detectedSkills: Array<{ name: string; category: string; level: string }> = [];
         const lower = cleanText.toLowerCase();
+        const sectionParsed = resumeParser.parse(cleanText);
 
         for (const [skillName, meta] of Object.entries(COMMON_SKILLS_MAP)) {
             const regex = new RegExp(`(?:^|[^a-z0-9])${skillName.replace("+", "\\+")}(?:$|[^a-z0-9])`, "i");
@@ -256,10 +227,106 @@ Return a JSON object with this exact schema:
                     detectedSkills.push({
                         name: formattedName,
                         category: meta.category,
-                        level: "",
+                        level: meta.level,
                     });
                 }
             }
+        }
+        for (const rawSkill of sectionParsed.skills) {
+            const trimmed = rawSkill.trim();
+            if (trimmed && !detectedSkills.some((s) => s.name.toLowerCase() === trimmed.toLowerCase())) {
+                detectedSkills.push({ name: trimmed, category: "Technical", level: "" });
+            }
+        }
+
+        // Country & City
+        if (city && !country) {
+            country = "India";
+        } else if (/\bindia\b/i.test(cleanText)) {
+            country = "India";
+        } else if (/\b(?:united states|usa|u\.s\.a\.?)\b/i.test(cleanText)) {
+            country = "United States";
+        }
+
+        const leetcodeMatch = cleanText.match(/https?:\/\/(?:www\.)?leetcode\.com\/(?:u\/)?([a-zA-Z0-9_-]+)/i);
+        const leetcode = leetcodeMatch ? leetcodeMatch[0] : undefined;
+
+        // Structured experiences & educations from section lines
+        const experiences: ExtractedResumeData["experiences"] = [];
+        for (const line of sectionParsed.experience) {
+            if (/^[-*•]/.test(line) || /^(?:19|20)\d{2}\s*[-–]/.test(line)) {
+                if (experiences.length > 0) {
+                    const last = experiences[experiences.length - 1]!;
+                    last.description = [last.description, line.replace(/^[-*•]\s*/, "")].filter(Boolean).join(" ");
+                }
+                continue;
+            }
+            const pipeMatch = line.match(/^([^|]+)\|([^|(]+)(?:\(([^)]+)\))?/);
+            const atMatch = line.match(/^(.+?)\s+(?:at|@)\s+([^(\n,]+)(?:\(([^)]+)\))?/i);
+            const dashMatch = line.match(/^(.+?)\s+[-–]\s+([^(\n,]+)/);
+            if (pipeMatch) {
+                experiences.push({
+                    title: pipeMatch[1]!.trim(),
+                    company: pipeMatch[2]!.trim(),
+                    location: pipeMatch[3]?.trim(),
+                });
+            } else if (atMatch) {
+                experiences.push({
+                    title: atMatch[1]!.trim(),
+                    company: atMatch[2]!.trim(),
+                    location: atMatch[3]?.trim(),
+                });
+            } else if (dashMatch && dashMatch[1]!.length < 60 && dashMatch[2]!.length < 60) {
+                experiences.push({
+                    title: dashMatch[1]!.trim(),
+                    company: dashMatch[2]!.trim(),
+                });
+            }
+        }
+
+        const educations: ExtractedResumeData["educations"] = [];
+        for (const line of sectionParsed.education) {
+            const pipeMatch = line.match(/^([^|]+)\|([^|(]+)/);
+            const dashMatch = line.match(/^(.+?)\s+[-–,]\s+([^(\n]+)/);
+            if (pipeMatch) {
+                educations.push({
+                    degree: pipeMatch[1]!.trim(),
+                    institution: pipeMatch[2]!.trim(),
+                });
+            } else if (dashMatch) {
+                educations.push({
+                    degree: dashMatch[1]!.trim(),
+                    institution: dashMatch[2]!.trim(),
+                });
+            } else if (line.length > 3 && !/^(?:19|20)\d{2}/.test(line)) {
+                educations.push({
+                    degree: line,
+                    institution: line,
+                });
+            }
+        }
+
+        // Current title & company from first experience or header subtitle
+        let currentTitle = experiences[0]?.title;
+        const currentCompany = experiences[0]?.company;
+        if (!currentTitle && lines.length >= 2) {
+            const candidateHeaderTitle = lines[1]!;
+            if (
+                candidateHeaderTitle.length > 3 &&
+                candidateHeaderTitle.length < 70 &&
+                !candidateHeaderTitle.includes("@") &&
+                !candidateHeaderTitle.includes("http") &&
+                !/summary|skills|experience|education/i.test(candidateHeaderTitle)
+            ) {
+                currentTitle = candidateHeaderTitle;
+            }
+        }
+
+        // Summary block
+        let summary: string | undefined;
+        const summaryMatch = cleanText.match(/(?:summary|profile|objective)\s*:?\s*\n+([^\n]+(?:\n(?![A-Z][a-zA-Z\s]+:)[^\n]+)*)/i);
+        if (summaryMatch?.[1]) {
+            summary = summaryMatch[1].trim().slice(0, 600);
         }
 
         return {
@@ -267,17 +334,19 @@ Return a JSON object with this exact schema:
             lastName,
             email,
             phone,
-            currentTitle: undefined,
-            currentCompany: undefined,
+            currentTitle,
+            currentCompany,
             yearsOfExperience,
             city,
             country,
             github,
             linkedin,
             portfolio,
+            leetcode,
+            summary,
             skills: detectedSkills,
-            experiences: [],
-            educations: [],
+            experiences,
+            educations,
         };
     }
 }

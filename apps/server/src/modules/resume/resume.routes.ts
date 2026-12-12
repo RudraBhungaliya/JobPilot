@@ -1,5 +1,6 @@
 import { Router } from "express";
 import multer from "multer";
+import { randomUUID } from "node:crypto";
 
 import authMiddleware from "../auth/auth.middleware.js";
 import resumeController from "./resume.controller.js";
@@ -14,12 +15,23 @@ try {
     // Ignore if already exists
 }
 
+const ALLOWED_EXTENSIONS = new Set([".pdf", ".docx", ".doc", ".txt", ".md"]);
+
+const storage = multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, uploadDir),
+    filename: (_req, file, callback) => {
+        const ext = path.extname(file.originalname).toLowerCase();
+        const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : ".bin";
+        callback(null, `${Date.now()}-${randomUUID()}${safeExt}`);
+    },
+});
+
 const upload = multer({
-    dest: uploadDir,
+    storage,
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (_req, file, callback) => {
-        const extension = file.originalname.split(".").pop()?.toLowerCase();
-        callback(null, extension === "pdf" || extension === "docx" || extension === "txt");
+        const ext = path.extname(file.originalname).toLowerCase();
+        callback(null, ALLOWED_EXTENSIONS.has(ext));
     },
 });
 

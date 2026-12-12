@@ -115,7 +115,7 @@ class QueueController {
             return;
         }
 
-        const job = queueService.enqueueAgentRun({
+        const job = await queueService.enqueueAgentRun({
             runId,
             userId,
             query: query.trim(),

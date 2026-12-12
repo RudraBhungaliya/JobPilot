@@ -30,10 +30,10 @@ export class TailoringService {
      * Enforces strict factual honesty: NO fabrication, NO hallucinated experience/skills/employers.
      */
     async tailorForJob(input: TailoringInput): Promise<TailoringResult> {
-        // 1. Fetch real user and profile
+        // 1. Fetch real user and profile with skills
         const user = await prisma.user.findUnique({
             where: { id: input.userId },
-            include: { profile: true },
+            include: { profile: { include: { skills: true } } },
         });
 
         if (!user) throw new Error("Candidate account was not found.");
@@ -62,10 +62,16 @@ export class TailoringService {
             }
         }
 
-        // Build candidate context
-        const candidateSkills: string[] = Array.isArray((profile as any)?.skills)
-            ? (profile as any).skills.filter((skill: unknown): skill is string => typeof skill === "string" && skill.trim().length > 0)
+        // Build candidate context (extract ProfileSkill objects or fallback to resume keywords)
+        let candidateSkills: string[] = Array.isArray((profile as any)?.skills)
+            ? (profile as any).skills
+                  .map((skill: any) => (typeof skill === "string" ? skill : skill?.name || ""))
+                  .filter((s: string) => s.trim().length > 0)
             : [];
+        if (candidateSkills.length === 0 && resumeText) {
+            const resumeParser = (await import("../resume/resume.parser.js")).default;
+            candidateSkills = resumeParser.extractKeywords(resumeText);
+        }
         if (!profile || !resumeText) throw new Error("A saved candidate profile and parsed resume are required for resume tailoring.");
         if (candidateSkills.length === 0) throw new Error("Candidate profile has no verified skills to use for tailoring.");
         const candidateContext = {

@@ -131,13 +131,27 @@ class ParserService {
 
             const title = await extract(selectors.title);
             let company = await extract(selectors.company);
-            const location = await extract(selectors.location);
+            const location = (await extract(selectors.location)) || "Remote";
             const description = await extract(selectors.description) || "";
 
             if (company.includes("|") || company.includes("-")) {
                 const parts = company.split(/[-|]/);
                 if (parts.length > 1) {
                     company = parts[parts.length - 1].trim();
+                }
+            }
+
+            if (!company && job.url) {
+                try {
+                    const parsedUrl = new URL(job.url);
+                    const pathSegs = parsedUrl.pathname.split("/").filter(Boolean);
+                    if (/greenhouse\.io|lever\.co|ashbyhq\.com/i.test(parsedUrl.hostname) && pathSegs[0]) {
+                        company = pathSegs[0].replace(/[-_]/g, " ");
+                    } else {
+                        company = parsedUrl.hostname.replace(/^www\./, "").split(".")[0] || "";
+                    }
+                } catch {
+                    // ignore
                 }
             }
 
