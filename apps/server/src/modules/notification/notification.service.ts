@@ -38,12 +38,14 @@ class NotificationService {
         subject: string,
         html: string,
         text?: string,
+        idempotencyKey?: string,
     ) {
         return emailProvider.send({
             to,
             subject,
             html,
             text,
+            idempotencyKey,
         });
     }
 

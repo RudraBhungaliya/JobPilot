@@ -219,4 +219,15 @@ describe("BrowserPool", () => {
     await pool.close();
     assert.deepEqual(pool.stats(), { size: 0, available: 0, inUse: 0 });
   });
+
+  it("playwright launch options include AutomationControlled stealth evasion args", async () => {
+    const { default: playwrightService } = await import("../modules/browser/playwright.service.js");
+    const opts = playwrightService.getLaunchOptions();
+    assert.ok(Array.isArray(opts.args), "launch args must be populated");
+    assert.ok(
+      opts.args.includes("--disable-blink-features=AutomationControlled"),
+      "must include --disable-blink-features=AutomationControlled",
+    );
+    assert.ok(opts.args.includes("--no-sandbox"));
+  });
 });

@@ -363,4 +363,86 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
             process.env.RESEND_SANDBOX_REDIRECT_EMAIL = "rudrabhungaliya@gmail.com";
         }
     });
+
+    await t.test("6. Email idempotencyKey & HITL deduplication: suppresses duplicate alerts during active pause and resets on RESUMED", async () => {
+        const provider = new ResendEmailProvider();
+        let capturedRequestOpts: any = null;
+        (provider as any).client = {
+            emails: {
+                send: async (_payload: any, reqOpts?: any) => {
+                    capturedRequestOpts = reqOpts;
+                    return { data: { id: "resend_idemp_1" }, error: null };
+                },
+            },
+        };
+
+        const provRes = await provider.send({
+            to: "candidate@example.com",
+            subject: "Idempotent Test",
+            text: "Hello",
+            idempotencyKey: "hitl:app-123",
+        });
+        assert.equal(provRes.success, true);
+        assert.equal(capturedRequestOpts?.idempotencyKey, "hitl:app-123");
+
+        const origProviderModule = await import("../modules/notification/providers/email.provider.js");
+        const origSend = origProviderModule.default.send.bind(origProviderModule.default);
+        let providerSendCount = 0;
+        origProviderModule.default.send = async (opts: any) => {
+            providerSendCount++;
+            return { success: true, id: `mock_${opts.idempotencyKey || providerSendCount}` };
+        };
+
+        const prevSmtpHost = process.env.SMTP_HOST;
+        const origTransporter = (emailService as any).transporter;
+        (emailService as any).transporter = null;
+        delete process.env.SMTP_HOST;
+
+        try {
+            const firstAlert = await emailService.sendHumanInterventionAlert({
+                to: "candidate@example.com",
+                candidateName: "Rudra",
+                jobTitle: "Staff Engineer",
+                companyName: "Audit Corp",
+                actionUrl: "http://localhost:3000/checkpoint/app-dedup-1?token=abc",
+                reason: "CAPTCHA required",
+                applicationId: "app-dedup-1",
+            });
+            assert.equal(firstAlert.success, true);
+            assert.equal(firstAlert.deduplicated, false);
+            assert.equal(providerSendCount, 1);
+
+            const duplicateAlert = await emailService.sendHumanInterventionAlert({
+                to: "candidate@example.com",
+                candidateName: "Rudra",
+                jobTitle: "Staff Engineer",
+                companyName: "Audit Corp",
+                actionUrl: "http://localhost:3000/checkpoint/app-dedup-1?token=abc",
+                reason: "CAPTCHA required",
+                applicationId: "app-dedup-1",
+            });
+            assert.equal(duplicateAlert.success, true);
+            assert.equal(duplicateAlert.deduplicated, true);
+            assert.equal(providerSendCount, 1, "Duplicate HITL alert must be suppressed within dedup window");
+
+            emailService.clearApplicationAlertHistory("app-dedup-1");
+            const afterResumeAlert = await emailService.sendHumanInterventionAlert({
+                to: "candidate@example.com",
+                candidateName: "Rudra",
+                jobTitle: "Staff Engineer",
+                companyName: "Audit Corp",
+                actionUrl: "http://localhost:3000/checkpoint/app-dedup-1?token=def",
+                reason: "2FA required",
+                applicationId: "app-dedup-1",
+            });
+            assert.equal(afterResumeAlert.success, true);
+            assert.equal(afterResumeAlert.deduplicated, false);
+            assert.equal(providerSendCount, 2, "New checkpoint after RESUMED should dispatch a fresh alert");
+        } finally {
+            origProviderModule.default.send = origSend;
+            (emailService as any).transporter = origTransporter;
+            if (prevSmtpHost !== undefined) process.env.SMTP_HOST = prevSmtpHost;
+            emailService.clearApplicationAlertHistory("app-dedup-1");
+        }
+    });
 });
