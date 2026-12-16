@@ -52,6 +52,7 @@ async function defaultCreateBrowserCtx(): Promise<{
       "--no-sandbox",
       "--disable-setuid-sandbox",
       "--disable-dev-shm-usage",
+      "--disable-blink-features=AutomationControlled",
     ],
   };
   try {

@@ -15,7 +15,7 @@ interface CacheEntry {
 
 type MockProviderFn = (prompt: string) => string;
 
-const TTL_MS = 86_400_000;
+const TTL_MS = 25 * 60 * 60 * 1000; // 25 hours (90,000,000 ms)
 const MAX_CACHE_SIZE = 2000;
 
 class FormQuestionAIService {
@@ -26,16 +26,33 @@ class FormQuestionAIService {
         this.mockProvider = fn;
     }
 
+    private normalizeText(value: string | undefined): string {
+        return (value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+    }
+
     private cacheKey(
         userId: string,
         jobId: string | undefined,
         question: string,
         fieldLabel: string | undefined,
         fieldType: string | undefined,
+        facts: string[],
+        resumeText?: string,
     ): string {
-        const hashInput = `${question.toLowerCase().trim()}|${(fieldLabel ?? "").toLowerCase().trim()}|${(fieldType ?? "").toLowerCase().trim()}`;
-        const questionHash = createHash("sha1").update(hashInput).digest("hex");
-        return `fq:${userId}:${jobId || "global"}:${questionHash}`;
+        const contextSig = [...facts]
+            .map((f) => this.normalizeText(f))
+            .sort()
+            .join(";");
+        const resumeSig = resumeText ? this.normalizeText(resumeText).slice(0, 512) : "";
+        const hashInput = [
+            this.normalizeText(question),
+            this.normalizeText(fieldLabel),
+            this.normalizeText(fieldType),
+            contextSig,
+            resumeSig,
+        ].join("|");
+        const semanticHash = createHash("sha1").update(hashInput).digest("hex");
+        return `fq:${userId}:${jobId || "global"}:${semanticHash}`;
     }
 
     private evictIfNeeded(): void {
@@ -172,7 +189,17 @@ class FormQuestionAIService {
             fieldType,
         } = params;
 
-        const key = this.cacheKey(userId, jobId, question, fieldLabel, fieldType);
+        const facts = this.buildFacts(profileContext);
+        const effectiveResumeText = resumeText || profileContext.resumeText || undefined;
+        const key = this.cacheKey(
+            userId,
+            jobId,
+            question,
+            fieldLabel,
+            fieldType,
+            facts,
+            effectiveResumeText,
+        );
         const now = Date.now();
 
         const cached = this.cache.get(key);
@@ -188,14 +215,13 @@ class FormQuestionAIService {
             };
         }
 
-        const facts = this.buildFacts(profileContext);
         const prompt = promptService.buildFormQuestionPrompt({
             question,
             fieldLabel,
             fieldType,
             facts,
             jobDescription,
-            resumeText: resumeText || profileContext.resumeText || undefined,
+            resumeText: effectiveResumeText,
         });
 
         let rawOutput: string;

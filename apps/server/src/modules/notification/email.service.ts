@@ -15,6 +15,7 @@ export interface HumanInterventionAlertInput {
     applicationId?: string;
     alreadyFilledFields?: Array<{ label: string; value: string }>;
     remainingFields?: string[];
+    idempotencyKey?: string;
 }
 
 export interface ApplicationSummaryAlertInput {
@@ -29,10 +30,14 @@ export interface ApplicationSummaryAlertInput {
     applicationId?: string;
     resumeTitle?: string;
     appliedAt?: Date | string;
+    idempotencyKey?: string;
 }
 
 class EmailService {
     private transporter: Transporter | null = null;
+    private recentIdempotencyKeys: Map<string, number> = new Map();
+    private static readonly DEDUP_TTL_MS = 30 * 60 * 1000;
+    private static readonly MAX_DEDUP_KEYS = 2000;
 
     constructor() {
         this.initialize();
@@ -54,15 +59,61 @@ class EmailService {
         }
     }
 
-    private async deliver(input: { to: string; subject: string; text: string; html?: string }): Promise<void> {
+    public clearApplicationAlertHistory(applicationId: string): void {
+        if (!applicationId) return;
+        for (const key of this.recentIdempotencyKeys.keys()) {
+            if (key.startsWith(`hitl:${applicationId}`)) {
+                this.recentIdempotencyKeys.delete(key);
+            }
+        }
+    }
+
+    private isDuplicateIdempotencyKey(key: string): boolean {
+        const ts = this.recentIdempotencyKeys.get(key);
+        if (ts === undefined) return false;
+        if (Date.now() - ts < EmailService.DEDUP_TTL_MS) {
+            return true;
+        }
+        this.recentIdempotencyKeys.delete(key);
+        return false;
+    }
+
+    private recordIdempotencyKey(key: string): void {
+        this.recentIdempotencyKeys.set(key, Date.now());
+        while (this.recentIdempotencyKeys.size > EmailService.MAX_DEDUP_KEYS) {
+            const oldestKey = this.recentIdempotencyKeys.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.recentIdempotencyKeys.delete(oldestKey);
+        }
+    }
+
+    private async deliver(input: {
+        to: string;
+        subject: string;
+        text: string;
+        html?: string;
+        idempotencyKey?: string;
+    }): Promise<{ deduplicated: boolean }> {
+        if (input.idempotencyKey && this.isDuplicateIdempotencyKey(input.idempotencyKey)) {
+            return { deduplicated: true };
+        }
+
         if (this.transporter) {
             const from = process.env.EMAIL_FROM;
             if (!from) throw new Error("Email delivery is unavailable: EMAIL_FROM is required when using SMTP.");
-            const result = await this.transporter.sendMail({ from, ...input });
+            const result = await this.transporter.sendMail({
+                from,
+                to: input.to,
+                subject: input.subject,
+                text: input.text,
+                html: input.html,
+                ...(input.idempotencyKey ? { headers: { "Idempotency-Key": input.idempotencyKey } } : {}),
+            });
             if (!(result.accepted || []).some((recipient) => String(recipient).toLowerCase() === input.to.toLowerCase())) {
                 throw new Error("SMTP provider did not confirm acceptance of the recipient.");
             }
-            return;
+            if (input.idempotencyKey) this.recordIdempotencyKey(input.idempotencyKey);
+            return { deduplicated: false };
         }
 
         const { default: emailProvider } = await import("./providers/email.provider.js");
@@ -70,9 +121,11 @@ class EmailService {
         if (!result.success) {
             throw new Error(`Email delivery failed: ${result.error || "Email provider could not dispatch message."}`);
         }
+        if (input.idempotencyKey) this.recordIdempotencyKey(input.idempotencyKey);
+        return { deduplicated: false };
     }
 
-    async sendHumanInterventionAlert(input: HumanInterventionAlertInput): Promise<{ success: boolean; preview?: string }> {
+    async sendHumanInterventionAlert(input: HumanInterventionAlertInput): Promise<{ success: boolean; preview?: string; deduplicated?: boolean }> {
         const subject = `🚨 Action Required: Complete Verification for ${input.companyName} (${input.jobTitle}) - Application Paused`;
 
         const openingUrl = input.jobOpeningUrl || input.actionUrl;
@@ -219,11 +272,15 @@ ${input.actionUrl}
 After submitting your response, JobPilot will automatically resume execution and complete your application workflow.
 `;
 
-        await this.deliver({ to: input.to, subject, text, html });
-        return { success: true };
+        const idempotencyKey =
+            input.idempotencyKey ??
+            (input.applicationId ? `hitl:${input.applicationId}` : undefined);
+
+        const delivery = await this.deliver({ to: input.to, subject, text, html, idempotencyKey });
+        return { success: true, deduplicated: delivery?.deduplicated ?? false };
     }
 
-    async sendApplicationStatusAlert(input: ApplicationSummaryAlertInput): Promise<{ success: boolean }> {
+    async sendApplicationStatusAlert(input: ApplicationSummaryAlertInput): Promise<{ success: boolean; deduplicated?: boolean }> {
         const isSuccess = input.status === "SUBMITTED" || input.status === "APPLIED";
         const subject = isSuccess
             ? `✅ Application Submitted: ${input.jobTitle} at ${input.companyName}`
@@ -331,8 +388,14 @@ After submitting your response, JobPilot will automatically resume execution and
             ? `✅ Application Submitted: ${input.jobTitle} at ${input.companyName}\n\nHi ${input.candidateName},\n\nYour application has been successfully submitted and verified on the employer portal.\nConfirmation Reference: ${confirmationRef}\nResume: ${resumeAttachedDesc}\nSubmitted at: ${timestampStr}\nDetails: ${input.details || ""}\n\nTrack your application in the dashboard: ${dashboardUrl}`
             : `Hi ${input.candidateName},\n\nYour application for ${input.jobTitle} at ${input.companyName} status is now: ${input.status}.\n${input.details || ""}`;
 
-        await this.deliver({ to: input.to, subject, text, html });
-        return { success: true };
+        const idempotencyKey =
+            input.idempotencyKey ??
+            (input.applicationId
+                ? `app-status:${input.applicationId}:${isSuccess ? "SUBMITTED" : input.status}`
+                : undefined);
+
+        const delivery = await this.deliver({ to: input.to, subject, text, html, idempotencyKey });
+        return { success: true, deduplicated: delivery?.deduplicated ?? false };
     }
 }
 
