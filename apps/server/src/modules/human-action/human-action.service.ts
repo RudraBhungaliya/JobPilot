@@ -62,17 +62,27 @@ class HumanActionService {
             timestamp: new Date().toISOString(),
         });
 
-        await notificationService.create(input.userId, {
-            type: "HUMAN_ACTION_REQUIRED",
-            title: "Your Input Is Needed",
-            message: `An application requires your input for ${input.questions.length} field(s). Please provide the requested information so processing can continue.`,
-            applicationId: input.applicationId,
-            agentRunId: input.agentRunId,
+        const { prisma } = await import("@jobpilot/database");
+        const recentNotification = await prisma.notification.findFirst({
+            where: {
+                applicationId: input.applicationId,
+                type: "HUMAN_ACTION_REQUIRED",
+                createdAt: { gte: new Date(Date.now() - 30 * 60 * 1000) },
+            },
         });
 
-        // Trigger email notification to candidate via email provider
+        if (!recentNotification) {
+            await notificationService.create(input.userId, {
+                type: "HUMAN_ACTION_REQUIRED",
+                title: "Your Input Is Needed",
+                message: `An application requires your input for ${input.questions.length} field(s). Please provide the requested information so processing can continue.`,
+                applicationId: input.applicationId,
+                agentRunId: input.agentRunId,
+            });
+        }
+
+        // Trigger idempotent JWT-scoped email notification to candidate
         try {
-            const { prisma } = await import("@jobpilot/database");
             const appRecord = await prisma.application.findUnique({
                 where: { id: input.applicationId },
                 include: {
@@ -82,40 +92,36 @@ class HumanActionService {
             });
 
             const candidateEmail = appRecord?.user?.profile?.email || appRecord?.user?.email;
-            const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({
-                "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
-            })[char]!);
-            const jobTitle = escapeHtml(appRecord?.job?.title || "");
-            const companyName = escapeHtml(appRecord?.job?.company?.name || "");
+            const candidateName = appRecord?.user?.profile?.firstName
+                ? `${appRecord.user.profile.firstName} ${appRecord.user.profile.lastName || ""}`.trim()
+                : "Candidate";
+            const jobTitle = appRecord?.job?.title || "";
+            const companyName = appRecord?.job?.company?.name || "";
 
             if (candidateEmail) {
-                const subject = `[JobPilot Interruption Alert] Human Step / Approval needed for ${jobTitle} at ${companyName}`;
-                const questionSummary = input.questions.map((q) => `• ${q.label || q.selector}`).join("\n");
-                const questionList = input.questions.map((q) => `<li>${escapeHtml(q.label || q.selector)}</li>`).join("");
-                const htmlContent = `
-                    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #1e293b;">
-                        <h2 style="color: #0f172a; margin-bottom: 8px;">JobPilot Automation Interruption</h2>
-                        <p style="font-size: 15px; color: #475569;">
-                            Your automated application for <strong>${jobTitle}</strong> at <strong>${companyName}</strong> has encountered a step requiring your interaction or approval before final submission.
-                        </p>
-                        <div style="background-color: #f1f5f9; border-left: 4px solid #3b82f6; padding: 12px 16px; margin: 20px 0; border-radius: 4px;">
-                            <h4 style="margin: 0 0 8px 0; color: #1e293b;">Required Action:</h4>
-                            <ul style="margin: 0; padding-left: 20px; color: #334155;">
-                                ${questionList}
-                            </ul>
-                        </div>
-                        <p style="font-size: 14px; color: #64748b;">
-                            Please clear this human test step or approve the application submission in your JobPilot dashboard.
-                        </p>
-                    </div>
-                `;
+                const { default: emailService } = await import("../notification/email.service.js");
+                const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
+                const frontendUrl =
+                    process.env.WEB_URL ||
+                    process.env.FRONTEND_URL ||
+                    process.env.NEXT_PUBLIC_APP_URL ||
+                    "http://localhost:3000";
+                const checkpointToken = generateCheckpointToken(input.applicationId, input.userId);
+                const actionUrl = `${frontendUrl}/checkpoint/${input.applicationId}?token=${checkpointToken}`;
 
-                await notificationService.sendEmailNotification(
-                    candidateEmail,
-                    subject,
-                    htmlContent,
-                    `JobPilot Interruption Alert: Human step required for ${jobTitle} at ${companyName}.\nPending items:\n${questionSummary}\nPlease visit your dashboard to clear this step.`
-                );
+                await emailService.sendHumanInterventionAlert({
+                    to: candidateEmail,
+                    candidateName,
+                    jobTitle,
+                    companyName,
+                    actionUrl,
+                    jobOpeningUrl: appRecord?.job?.url,
+                    reason: `Human input or verification required for ${input.questions.length} field(s).`,
+                    verificationType: "Human Action Checkpoint",
+                    applicationId: input.applicationId,
+                    remainingFields: input.questions.map((q) => q.label || q.selector),
+                    idempotencyKey: `hitl:${input.applicationId}`,
+                });
             }
         } catch (mailErr) {
             console.error("Failed to send HITL email notification:", mailErr);

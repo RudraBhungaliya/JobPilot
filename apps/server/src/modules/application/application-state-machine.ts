@@ -164,6 +164,7 @@ export class ApplicationStateMachine {
                     },
                 });
             } else if (req.newStatus === "QUEUED" || req.newStatus === "RESUMED") {
+                emailService.clearApplicationAlertHistory(req.applicationId);
                 await prisma.applicationQueue.updateMany({
                     where: { applicationId: req.applicationId },
                     data: {

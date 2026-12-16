@@ -167,11 +167,30 @@ describe("FormQuestionAIService", () => {
             await formQuestionAIService.answer(params);
             assert.equal(callCount, 1);
 
+            const twentyFourHoursMs = 24 * 60 * 60 * 1000;
+            Date.now = () => originalNow() + twentyFourHoursMs;
+
+            const cachedAt24h = await formQuestionAIService.answer(params);
+            assert.equal(cachedAt24h.cached, true);
+            assert.equal(callCount, 1);
+
             const twentyFiveHoursMs = 25 * 60 * 60 * 1000;
             Date.now = () => originalNow() + twentyFiveHoursMs;
 
-            await formQuestionAIService.answer(params);
+            const expiredAt25h = await formQuestionAIService.answer(params);
+            assert.equal(expiredAt25h.cached, false);
             assert.equal(callCount, 2);
+
+            const modifiedContext = {
+                ...sampleContext,
+                firstName: "Jane",
+            };
+            const changedContext = await formQuestionAIService.answer({
+                ...params,
+                profileContext: modifiedContext,
+            });
+            assert.equal(changedContext.cached, false);
+            assert.equal(callCount, 3);
         } finally {
             Date.now = originalNow;
         }
