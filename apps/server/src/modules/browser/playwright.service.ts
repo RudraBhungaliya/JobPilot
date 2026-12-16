@@ -7,7 +7,16 @@ export class PlaywrightService {
     const env = getEnv();
     const headless = env.HEADLESS === "false" ? false : "new";
     const proxy = env.PROXY_URL ? { server: env.PROXY_URL } : undefined;
-    return { headless, proxy } as LaunchOptions;
+    return {
+      headless,
+      proxy,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-blink-features=AutomationControlled",
+      ],
+    } as LaunchOptions;
   }
 
   async launch() {

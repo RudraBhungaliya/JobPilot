@@ -50,15 +50,22 @@ export class ResendEmailProvider implements IEmailProvider {
         }
 
         try {
+            const requestOptions = options.idempotencyKey
+                ? { idempotencyKey: options.idempotencyKey }
+                : undefined;
+
             const { data, error } =
-                await this.client.emails.send({
-                    from,
-                    to,
-                    subject: options.subject,
-                    html: options.html ?? options.text ?? "",
-                    text: options.text,
-                    replyTo: options.replyTo,
-                });
+                await this.client.emails.send(
+                    {
+                        from,
+                        to,
+                        subject: options.subject,
+                        html: options.html ?? options.text ?? "",
+                        text: options.text,
+                        replyTo: options.replyTo,
+                    },
+                    requestOptions,
+                );
 
             if (error) {
                 const isProduction = process.env.NODE_ENV === "production";
@@ -99,13 +106,18 @@ export class ResendEmailProvider implements IEmailProvider {
                             `[ResendEmailProvider] Development sandbox routing: explicitly redirecting alert from [${to.join(", ")}] to authorized development recipient [${targetSandbox}]`
                         );
 
-                        const retry = await this.client.emails.send({
-                            from: "JobPilot <onboarding@resend.dev>",
-                            to: [targetSandbox],
-                            subject: `[DEV SANDBOX -> ${targetSandbox} | Intended: ${to.join(", ")}] ${options.subject}`,
-                            html: options.html ?? options.text ?? "",
-                            text: options.text,
-                        });
+                        const retry = await this.client.emails.send(
+                            {
+                                from: "JobPilot <onboarding@resend.dev>",
+                                to: [targetSandbox],
+                                subject: `[DEV SANDBOX -> ${targetSandbox} | Intended: ${to.join(", ")}] ${options.subject}`,
+                                html: options.html ?? options.text ?? "",
+                                text: options.text,
+                            },
+                            options.idempotencyKey
+                                ? { idempotencyKey: `${options.idempotencyKey}:sandbox` }
+                                : undefined,
+                        );
 
                         if (retry.data?.id) {
                             return { success: true, id: retry.data.id };
