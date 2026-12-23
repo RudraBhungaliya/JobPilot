@@ -7,6 +7,8 @@ export interface HumanActionQuestion {
     type: string;
     /** Whether the field is required */
     required: boolean;
+    /** The choices that the employer offers */
+    options?: string[];
     /** Optional hint about what value is expected */
     hint?: string;
 }

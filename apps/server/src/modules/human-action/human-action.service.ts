@@ -165,6 +165,16 @@ class HumanActionService {
                 answers,
             );
 
+        // Before resuming, so that the worker already sees the new profile.
+        try {
+            await syncAnswersToProfile(userId, answers);
+        } catch {
+            // Non-blocking profile enrichment
+        }
+
+        // Older requests for the same application are answered by this one.
+        await humanActionRepository.dismissPending(humanAction.applicationId).catch(() => {});
+
         // Transition application state: WAITING_FOR_USER -> RESUMED
         const { default: ApplicationStateMachine } = await import("../application/application-state-machine.js");
         await ApplicationStateMachine.transition({
@@ -177,13 +187,6 @@ class HumanActionService {
                 },
                 actor: "USER",
         });
-
-        // Enrich candidate profile with any answered missing or declaration fields
-        try {
-            await syncAnswersToProfile(userId, answers);
-        } catch {
-            // Non-blocking profile enrichment
-        }
 
         try {
             const { default: applicationQueueService } = await import("../queue/application-queue.service.js");

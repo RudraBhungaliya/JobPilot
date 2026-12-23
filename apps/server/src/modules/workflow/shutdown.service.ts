@@ -1,5 +1,6 @@
 import { getEnv } from "../../config/env.js";
 import logger from "../../core/logger/logger.js";
+import applyService from "../browser/apply.service.js";
 import browserPool from "../browser/browser.manager.js";
 import queueWorker from "../queue/queue.worker.js";
 import emailService from "../notification/email.service.js";
@@ -51,6 +52,7 @@ export class ShutdownService {
         logger.info(`ShutdownService: workers drained (${Date.now() - start}ms, active=${queueWorker.activeCount})`);
 
         this.phase = "closing-browsers";
+        await applyService.closeHeld();
         await browserPool.closeAll();
         logger.info(`ShutdownService: browsers closed (${Date.now() - start}ms)`);
 
