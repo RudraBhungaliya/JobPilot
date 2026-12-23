@@ -74,6 +74,7 @@ class NotificationController {
             await notificationService.create(
                 req.user.id,
                 data,
+                { email: false },
             );
 
         return res

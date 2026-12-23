@@ -2,7 +2,7 @@
 
 JobPilot is a production-grade, end-to-end autonomous career automation platform designed to discover, tailor, evaluate, and submit job applications at scale while preserving strict data authenticity, anti-ban rate limiting, and evidence-backed submission auditing.
 
-Built around a modern TypeScript monorepo architecture, JobPilot integrates **Next.js 16**, **Express 5**, **PostgreSQL via Prisma ORM**, **LangGraph workflow state graphs**, **Playwright headless browser pools with anti-bot fingerprint masking**, and a **Human-in-the-Loop (HITL) interactive checkpoint engine**.
+Built around a modern TypeScript monorepo architecture, JobPilot integrates **Next.js 16**, **Express 5**, **PostgreSQL via Prisma ORM**, **LangGraph workflow state graphs**, **Playwright browser pools**, and a **checkpoint engine that hands over to the candidate**.
 
 <div align="center">
   <img src="docs/architecture/jobpilot-architecture.svg" alt="JobPilot System Architecture" width="100%" style="border-radius: 12px; border: 1px solid #1e293b; box-shadow: 0 20px 40px rgba(0,0,0,0.8);" />
@@ -36,8 +36,8 @@ Traditional job automation scripts rely on brittle web-scraping heuristics, subm
 
 - **Evidence-Backed State Transitions**: Statuses like `SUBMITTED` and `APPLIED` cannot be assumed or fabricated; they strictly require verified employer confirmation references or deterministic submission receipts.
 - **Idempotent Notification Strategy**: Atomic database tracking ensures that retries, worker restarts, or progression through statuses never result in duplicate emails to candidates.
-- **Adaptive ATS Submission Engine**: Implements API-first submission adapters for structured platforms (Greenhouse, Ashby, Lever) with resilient Playwright Chromium fallback featuring anti-detection viewport masking and universal DOM heuristics.
-- **Human-in-the-Loop (HITL) Checkpoints**: When portals present CAPTCHAs, two-factor authentication (2FA), or unexpected screening questions, execution safely pauses. The candidate receives an email and in-app checkpoint token to complete the missing fields, whereupon the automation seamlessly resumes without restarting the pipeline.
+- **One Form Engine for Every Employer Site**: Playwright reads each page of an application form, including frames and shadow DOM, and fills text fields, dropdowns, radio groups, checkboxes, dates, autocompletes and file uploads across multi-step forms.
+- **Saved Checkpoints**: When an application stops for any reason (a CAPTCHA, a sign-in, a one-time code, an unanswered question or an error), its page, answers and browser session are saved. The candidate is emailed, and the application continues from that point only after they act. CAPTCHAs are never bypassed and passwords are never typed.
 - **Bounded Rate Limiting & Anti-Ban Controls**: Token-bucket pacing per employer domain avoids platform blacklisting and rate-limit penalties.
 
 ---
@@ -47,20 +47,21 @@ Traditional job automation scripts rely on brittle web-scraping heuristics, subm
 ### Implemented Functionality
 
 - **Autonomous Job Discovery & Ingestion**:
-  - Direct live ATS querying for major platforms (Greenhouse, Ashby, Lever, Workday) and external aggregators (JSearch, Google Jobs).
-  - Domain deduplication, ATS platform auto-detection, and location-aware filtering.
+  - Openings are collected in the background and stored in PostgreSQL (`JobOpening`), so search is fast and keeps working when an employer's site is down.
+  - Sources: Google, Microsoft, Amazon, Apple and Netflix; employers on Workday, Oracle, Eightfold, SmartRecruiters, Greenhouse, Lever and Ashby; and remote job feeds. JSearch is optional. The list is in `modules/sources/job-boards.constants.ts`.
+  - Search by role, skill, city, country, remote or anywhere, with synonyms such as SDE and software engineer.
 - **AI-Powered ATS Tailoring & Evaluation**:
   - LLM-assisted resume tailoring aligning candidate experiences to target job descriptions.
   - Multi-dimensional ATS match scorecards evaluating skills, experience, and role alignment.
   - Contextual 200+ character cover letter generation tailored to company mission.
-- **Resilient Execution & Adapter Registry**:
-  - API adapters for high-throughput, low-latency ATS platforms.
-  - Universal DOM adapter handling arbitrary form layouts, complex selectors, checkboxes, radio groups, and custom questions.
-  - Multi-instance Playwright browser pool with stealth fingerprinting, randomized viewports, and bounded pool lifecycle.
-- **Interactive Human-in-the-Loop Checkpoints**:
-  - Ephemeral JWT-scoped checkpoint resolution links sent via email.
-  - Dedicated interactive checkpoint portal (`/checkpoint/:id`) rendering pre-filled values and isolated inputs for missing screening questions.
-  - Direct post-resolution submission triggering without state reset.
+- **Form Filling**:
+  - Answers come from the candidate, their saved answers, their profile, and lastly AI grounded in their profile and resume.
+  - Legal and eligibility questions are never guessed. If the profile has no answer, the application pauses and asks.
+- **Checkpoints**:
+  - Checkpoint page (`/checkpoint/:id`) with the open questions, one-time code entry, and saved answers.
+  - In local development the employer's page can be opened in a visible browser to solve a CAPTCHA or sign in. This is not available when `NODE_ENV=production`.
+  - Sign-in sessions are stored encrypted for 14 days, per user and employer.
+  - An application is never submitted a second time without the candidate confirming that the first attempt did not arrive.
 - **Strict Canonical State Machine**:
   - Transactional status transitions (`DISCOVERED` ➔ `QUEUED` ➔ `TAILORING` ➔ `READY_TO_SUBMIT` ➔ `SUBMITTING` ➔ `WAITING_FOR_USER` ➔ `RESUMED` ➔ `SUBMITTED` ➔ `APPLIED`).
   - Strict validation preventing invalid state jumps or false-success reporting.
@@ -119,8 +120,8 @@ flowchart TD
     end
 
     subgraph ExecutionLayer["🤖 Execution & Browser Pool (Playwright)"]
-        AdapterRegistry["ApplyAdapterRegistry (Direct REST / DOM)"]
-        BrowserPool["BrowserPool (Stealth Chromium Contexts)"]
+        AdapterRegistry["ApplyAdapterRegistry"]
+        BrowserPool["BrowserPool (Chromium Contexts)"]
         DomAdapter["UniversalDomAdapter (Autofill & Uploads)"]
     end
 
@@ -140,8 +141,8 @@ flowchart TD
 
     QueueWorker --> RateLimiter
     RateLimiter -->|Paced Execution| AdapterRegistry
-    AdapterRegistry -->|Direct REST Submission| LiveATS
-    AdapterRegistry -->|Headless Fallback| BrowserPool
+    AdapterRegistry -->|Confirmation Check| LiveATS
+    AdapterRegistry -->|Fill Form| BrowserPool
     BrowserPool --> DomAdapter
     DomAdapter -->|Autofill & File Chooser| LiveATS
 
@@ -176,11 +177,11 @@ flowchart TD
 |:---:|:---|:---|
 | **1** | **Search Loop Engine** | Evaluates active recurring loops, discovers target openings via API scrapers or live boards, normalizes metadata, and persists records to `Job`. |
 | **2** | **Candidate Matching** | Analyzes the candidate profile against job requirements. Computes semantic relevance and ATS scorecards. Matches above threshold are moved to `ApplicationStatus.QUEUED`. |
-| **3** | **Queue Worker & Pacing** | Claims pending jobs with pessimistic row locking (`lockedAt`, `lockedBy`), checks company rate limits via Bottleneck, and paces requests to prevent anti-bot bans. |
+| **3** | **Queue Worker & Pacing** | Claims pending jobs with pessimistic row locking (`lockedAt`, `lockedBy`), checks company rate limits via Bottleneck, and paces requests. |
 | **4** | **Resume & Letter Tailoring** | Gemini/OpenAI engine generates tailored ATS bullet points and a targeted cover letter, attaching the tailored resume buffer. |
-| **5** | **Adapter Execution** | Determines ATS provider. Executes API submission if supported; otherwise, checks out an anti-detection browser from `BrowserPool` to autofill inputs, select dropdowns, and upload resume files. |
-| **6** | **HITL Gating (Conditional)** | If a CAPTCHA, 2FA, or unmapped required question appears, the worker saves state, transitions to `WAITING_FOR_USER`, and emails the candidate a scoped checkpoint link. |
-| **7** | **Checkpoint Resolution** | Candidate submits missing responses via `/checkpoint/:id`. The state transitions to `RESUMED` and immediately triggers direct submission. |
+| **5** | **Form Filling** | Opens the application in a browser from `BrowserPool`, fills each step, uploads the resume, and saves progress after every step. |
+| **6** | **Checkpoint (Conditional)** | On a CAPTCHA, sign-in, one-time code, unanswered question or error, the worker saves its place, moves to `WAITING_FOR_USER`, and emails the candidate. |
+| **7** | **Checkpoint Resolution** | The candidate answers on `/checkpoint/:id`, and the application continues from the saved step. |
 | **8** | **Evidence Verification** | Inspects confirmation pages or API receipts for official confirmation codes. Verifies evidence before allowing transition to `SUBMITTED`. |
 | **9** | **Idempotent Notification** | Atomically records notification in PostgreSQL and dispatches an official HTML confirmation alert to the candidate. Progression to `APPLIED` suppresses duplicate dispatches. |
 
@@ -197,7 +198,7 @@ flowchart TD
 | **Database & ORM** | PostgreSQL, Prisma 7.10.0 | Relational database with `@prisma/adapter-pg` connection pool |
 | **AI / LLM Orchestration** | Google Gemini (`@google/genai`), OpenAI | Candidate profiling, ATS scoring, cover letters, LangGraph |
 | **Workflow State Graph** | LangGraph (`@langchain/langgraph`) | Cyclical multi-node state graphs for autonomous agents |
-| **Browser Automation** | Playwright 1.62.1 (Chromium) | Headless browser automation with stealth script injection |
+| **Browser Automation** | Playwright 1.62.1 (Chromium) | Headless browser automation for form filling |
 | **Queue & Concurrency** | Bottleneck 2.19.5, PostgreSQL Queue | Distributed rate limiting, per-company delay windows, exponential backoff |
 | **Email Gateway** | Resend 4.1.2, Nodemailer 10.0 | Transactional notifications and human-intervention alerts |
 | **Real-Time Streaming** | Server-Sent Events (SSE) | Unidirectional event broadcast via EventEmitter to web client |
@@ -212,12 +213,12 @@ flowchart TD
 ## 5. Core Services & Modules
 
 ### 5.1. Job Discovery & Crawler Module (`apps/server/src/modules/job`, `sources`, `crawler`)
-- **Responsibility**: Ingests job openings from aggregators (JSearch, Google Jobs) and direct ATS career sites (Greenhouse, Ashby, Lever).
+- **Responsibility**: Collects openings from employers' career sites and job feeds, and searches them.
 - **Key Operations**:
   - Deduplicates jobs using normalized employer domains and external job IDs.
   - Automatically identifies underlying ATS platforms via regex and DOM heuristics.
   - Filters out expired postings and ranks openings against active candidate preferences.
-- **Dependencies**: PostgreSQL (`Job`, `Company`), external HTTP endpoints.
+- **Dependencies**: PostgreSQL (`JobOpening`, `JobBoard`, `Job`, `Company`), external HTTP endpoints.
 
 ### 5.2. Resume Parser & Profile Service (`apps/server/src/modules/resume`, `profile`)
 - **Responsibility**: Manages candidate profile data, work history, skill taxonomies, and resume files.
@@ -244,13 +245,12 @@ flowchart TD
   - Dispatches idempotent notification alerts upon reaching critical states.
 - **Dependencies**: Prisma transaction client, `EmailService`, SSE `EventEmitter`.
 
-### 5.5. Browser Manager & Adapter Registry (`apps/server/src/modules/browser`, `application/adapters`)
+### 5.5. Browser & Form Engine (`apps/server/src/modules/browser`, `application/adapters`)
 - **Responsibility**: Manages headless Chromium instances and executes automated form submissions.
 - **Key Operations**:
   - Maintains a pooled set of Playwright browser instances (`BrowserPool`).
-  - Injects anti-bot fingerprint overrides, user-agent spoofing, and randomized viewport sizes.
-  - Routes URLs to dedicated platform adapters (Greenhouse, Lever, Ashby, Workday) or falls back to the `UniversalDomAdapter`.
-  - Automatically handles resume file uploads via Playwright file-chooser interception.
+  - Scans, answers and fills forms in `modules/browser/form`.
+  - Verifies a submission from the confirmation shown by the employer.
 - **Dependencies**: Playwright Chromium binary, DOM selector engine.
 
 ### 5.6. Queue Worker & Bottleneck Rate Limiter (`apps/server/src/modules/queue`, `workflow`)
@@ -402,6 +402,7 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 | `POST` | `/api/v1/applications/discover-and-apply` | Discovers live openings and enqueues matches | Yes |
 | `POST` | `/api/v1/applications/:id/submit` | Initiates immediate asynchronous submission worker | Yes |
 | `POST` | `/api/v1/applications/:id/resume` | Resumes an application paused in `WAITING_FOR_USER` | Yes |
+| `POST` | `/api/v1/applications/:id/live-browser` | Opens the paused page in a visible browser (not in production) | Yes |
 | `POST` | `/api/v1/applications/:id/resolve-checkpoint` | Submits answers for interactive HITL checkpoint and resumes pipeline | Yes (or Token) |
 | `GET` | `/api/v1/applications/pipeline/stats` | Returns aggregate pipeline counts grouped by lifecycle status | Yes |
 
@@ -433,7 +434,8 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 
 | Method | Endpoint | Purpose | Auth Required |
 |:---|:---|:---|:---:|
-| `GET` | `/api/v1/jobs/live` | Fetches live postings from public ATS boards without authentication block | Optional |
+| `GET` | `/api/v1/jobs/live` | Searches the stored openings by `keyword` and `location` | Optional |
+| `GET` | `/api/v1/jobs/sources` | Number of stored openings and the state of each source | Yes |
 | `GET` | `/api/v1/jobs/discover` | Discovers target roles based on keyword and location queries | No |
 | `GET` | `/api/v1/jobs` | Lists cached and ingested jobs | Yes |
 | `POST` | `/api/v1/jobs/ingest` | Manually ingests an opening from a direct URL | Yes |
@@ -450,7 +452,14 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 | `POST` | `/api/v1/ai/cover-letter` | Generates a 200+ character company-specific cover letter | Yes |
 | `POST` | `/api/v1/ai/rank` | Computes multidimensional ATS scorecard and match percentage | Yes |
 
-### 8.6. Real-Time Telemetry & Health (`/api/v1/events`, `/health`)
+### 8.6. Email Updates (`/api/v1/notifications`)
+
+| Method | Endpoint | Purpose | Auth Required |
+|:---|:---|:---|:---:|
+| `GET` | `/api/v1/notifications/email-status` | Where updates are sent, whether they can be delivered, and recent emails | Yes |
+| `POST` | `/api/v1/notifications/test-email` | Sends a test email to the user's own address | Yes |
+
+### 8.7. Real-Time Telemetry & Health (`/api/v1/events`, `/health`)
 
 | Method | Endpoint | Purpose | Auth Required |
 |:---|:---|:---|:---:|
@@ -478,7 +487,7 @@ JobPilot/
 │   │   │   │   ├── agent/       # LangGraph workflow graphs, candidate context
 │   │   │   │   ├── ai/          # Gemini & OpenAI tailoring and scoring services
 │   │   │   │   ├── application/ # State machine, adapters (Greenhouse, Ashby, Lever, DOM)
-│   │   │   │   ├── browser/     # Playwright BrowserPool manager and stealth injection
+│   │   │   │   ├── browser/     # Playwright BrowserPool manager and form engine
 │   │   │   │   ├── events/      # Server-Sent Events (SSE) controller & broadcaster
 │   │   │   │   ├── health/      # Liveness and readiness endpoints
 │   │   │   │   ├── human-action/# Checkpoint token generation & HITL resolution
@@ -552,8 +561,8 @@ npx playwright install --with-deps chromium
 # Generate Prisma client artifacts
 pnpm db:generate
 
-# Push schema directly in development OR run migrations for production
-pnpm db:push
+# Create the tables and search indexes
+pnpm db:migrate:deploy
 ```
 
 ### 4. Running the Development Environment
@@ -604,13 +613,23 @@ Configure environment variables in `apps/server/.env` (and `apps/web/.env.local`
 | `OPENAI_API_KEY` | OpenAI API key (alternative provider) | `sk-...` | Optional |
 | `OPENAI_MODEL` | Target OpenAI model | `gpt-4o-mini` | No |
 | `RESEND_API_KEY` | Resend API key for transactional emails | `re_...` | Optional |
-| `RESEND_FROM_EMAIL` | Verified sender address for Resend | `JobPilot AI <onboarding@resend.dev>` | Optional |
+| `REQUIRE_SUBMISSION_APPROVAL` | Ask the candidate before every submission. With `false`, a running worker submits real applications without asking | `true` | No |
+| `RESEND_FROM_EMAIL` | Verified sender address for Resend | `JobPilot <updates@your-domain.com>` | Optional |
 | `RESEND_SANDBOX_REDIRECT_EMAIL` | Developer email for sandbox redirection | `developer@example.com` | No |
 | `SMTP_HOST` | Fallback SMTP server hostname | `smtp.example.com` | Optional |
 | `SMTP_PORT` | Fallback SMTP server port | `587` | Optional |
 | `SMTP_USER` | Fallback SMTP username | `user@example.com` | Optional |
 | `SMTP_PASS` | Fallback SMTP password | `password` | Optional |
 | `WEB_URL` | Frontend URL for generating checkpoint links | `http://localhost:3000` | Yes |
+
+### Email delivery
+
+Updates go to the email address in the candidate's profile, or their account address if the profile has none. To reach any address, use one of:
+
+- **Resend**: verify a domain at Resend, then set `RESEND_API_KEY` and `RESEND_FROM_EMAIL` with an address on that domain. The shared `@resend.dev` sender only delivers to the owner of the Resend account.
+- **SMTP**: set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASS`.
+
+Unset `RESEND_SANDBOX_REDIRECT_EMAIL` when real users should receive their own emails. Failed emails are stored and retried. **Profile Vault > Email updates** shows the current state and sends a test.
 
 ---
 
@@ -645,7 +664,7 @@ JobPilot uses the native Node.js test runner combined with `tsx` for high-speed,
 ### Running Test Suites
 
 ```bash
-# Run all server test suites
+# The tests write to DATABASE_URL, so point it at a separate database
 pnpm test
 
 # Run a specific test suite
@@ -667,7 +686,7 @@ NODE_ENV=test JWT_SECRET=jobpilot-test-only-secret-not-for-production REQUIRE_SU
   - Enforces replay protection on checkpoint tokens.
 - **Live ATS Acceptance** (`real-world-acceptance.test.ts`):
   - Inspects live employer job postings on Greenhouse, Ashby, and Lever.
-  - Tests headless Playwright form field extraction, anti-bot evasion, and screening question detection.
+  - Tests headless Playwright form field extraction, and screening question detection.
 - **Rate Limiting & Backoff** (`rate-limiter-retry.test.ts`):
   - Verifies token-bucket delays per employer key and exponential backoff on transient errors.
 

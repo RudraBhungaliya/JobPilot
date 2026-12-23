@@ -1,3 +1,7 @@
+import { prisma } from "@jobpilot/database";
+import logger from "../../core/logger/logger.js";
+import applyService, { LiveBrowserUnavailableError } from "../browser/apply.service.js";
+import checkpoints from "./application-checkpoint.service.js";
 import type { Request, Response } from "express";
 
 import applicationService from "./application.service.js";
@@ -79,8 +83,29 @@ class ApplicationController {
 
         return res.status(200).json({
             success: true,
-            data: application,
+            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId) },
         });
+    }
+
+    /** Where the application stopped and what the candidate can do about it. */
+    private async describeCheckpoint(applicationId: string, userId: string) {
+        const { default: humanActionService } = await import("../human-action/human-action.service.js");
+        const [checkpoint, [pending]] = await Promise.all([
+            checkpoints.load(applicationId),
+            humanActionService.getPendingActions(userId, applicationId),
+        ]);
+        if (!checkpoint && !pending) return null;
+        return {
+            kind: checkpoint?.kind ?? null,
+            reason: checkpoint?.reason ?? null,
+            url: checkpoint?.url ?? null,
+            step: checkpoint?.step ?? null,
+            pausedAt: checkpoint?.pausedAt ?? null,
+            answers: checkpoint?.answers ?? {},
+            questions: pending?.questions ?? [],
+            // Before the form is opened there is nothing to show in a window.
+            liveBrowserAvailable: checkpoint !== null && applyService.canOpenLiveBrowser(),
+        };
     }
 
     async update(
@@ -304,22 +329,12 @@ class ApplicationController {
                 await applicationQueueService.resumeWaitingJob(id, answers);
             }
 
-            // 2. Directly submit the form after checkpoint approval
-            try {
-                const { default: applicationSubmitService } = await import("./application-submit.service.js");
-                await applicationSubmitService.submitApplication(targetUserId, id);
-            } catch (submitErr: any) {
-                console.warn("[ApplicationController] Direct submitApplication run:", submitErr.message);
-            }
-
             const updatedApp = await applicationService.getApplication(id);
             const currentStatus = updatedApp?.status || "RESUMED";
 
             return res.status(200).json({
                 success: true,
-                message: currentStatus === "SUBMITTED"
-                    ? "Verification checkpoint resolved. Application submitted and verified by employer."
-                    : `Verification checkpoint resolved. Application status: ${currentStatus}.`,
+                message: "Thank you. Your application continues from where it stopped.",
                 data: updatedApp,
                 status: currentStatus,
                 confirmationCode: updatedApp?.confirmationCode,
@@ -329,6 +344,23 @@ class ApplicationController {
                 success: false,
                 message: error.message || "Failed to resolve checkpoint.",
             });
+        }
+    }
+
+    async openLiveBrowser(req: Request, res: Response) {
+        const id = String(req.params.id);
+        const application = await prisma.application.findFirst({ where: { id, userId: req.user.id }, include: { job: true } });
+        if (!application) return res.status(404).json({ success: false, message: "Application not found." });
+        if (application.status !== "WAITING_FOR_USER") return res.status(409).json({ success: false, message: "This application is not waiting for you." });
+
+        const checkpoint = await checkpoints.load(id);
+        try {
+            await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url });
+            return res.status(200).json({ success: true, message: "The employer's page is open in a new browser window." });
+        } catch (error) {
+            const unavailable = error instanceof LiveBrowserUnavailableError;
+            if (!unavailable) logger.error("Live browser could not be opened", { applicationId: id, error: String(error).slice(0, 300) });
+            return res.status(unavailable ? 409 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened." });
         }
     }
 
@@ -365,8 +397,17 @@ class ApplicationController {
             });
         }
 
+        if (application.status === "WAITING_FOR_USER") {
+            return res.status(409).json({
+                success: false,
+                message: "This application is waiting for you. Complete its checkpoint first.",
+                applicationId: id,
+            });
+        }
+
         const applicationSubmitService = (await import("./application-submit.service.js")).default;
-        applicationSubmitService.submitApplication(req.user.id, id).catch(() => {});
+        applicationSubmitService.submitApplication(req.user.id, id)
+            .catch((error) => logger.error("Application could not be submitted", { applicationId: id, error: String(error).slice(0, 300) }));
 
         return res.status(202).json({
             success: true,

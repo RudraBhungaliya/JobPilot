@@ -11,8 +11,10 @@ router.get(
     optionalAuthMiddleware,
     jobController.liveJobs.bind(jobController)
 );
+router.get("/sources", authMiddlewares, jobController.sourceStatus.bind(jobController));
 router.get(
     "/discover",
+    authMiddlewares,
     jobController.discover.bind(jobController)
 );
 

@@ -7,93 +7,54 @@ export interface SubmissionVerificationResult {
   confirmationId?: string;
 }
 
+const NOTICES = '[role="alert"], [role="status"], .success, .confirmation, .application-success, [data-testid*="success"], [data-testid*="confirmation"]';
+
+/** "Resume uploaded successfully" is not a confirmation, so these all name the application. */
+const CONFIRMATIONS = [
+  /application (was |has been |is )?(successfully )?(submitted|received|sent|complete)/i,
+  /(successfully|have) (submitted|sent|received) (your|the) application/i,
+  /we('ve| have)? received your application/i,
+  /thanks? (you )?(so much )?for (applying|your application|submitting|your interest in joining)/i,
+  /\byou('ve| have) (successfully )?applied\b/i,
+  /\byou applied to\b/i,
+];
+const ALREADY_APPLIED = /already (applied|submitted an application)|application already exists|previously applied|you have submitted an application/i;
+const ERRORS = /this field is required|required field|please correct|something went wrong|application failed|(unable to|could not|error) submit/i;
+
 class SubmissionVerificationTool {
-  async verify(
-    page: Page,
-  ): Promise<SubmissionVerificationResult> {
+  /** The visible text, including forms that are embedded in a frame. */
+  async readText(page: Page): Promise<string> {
+    const main = await page.locator("body").innerText();
+    if (typeof page.frames !== "function") return main;
+    const embedded = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame())
+      .map((frame) => frame.locator("body").innerText({ timeout: 1_000 }).catch(() => "")));
+    return [main, ...embedded].join("\n");
+  }
+
+  /**
+   * Looks for the employer's own confirmation. `before` is the page text from
+   * just before submitting; text that was already there proves nothing.
+   */
+  async verify(page: Page, before = ""): Promise<SubmissionVerificationResult> {
     const confirmationUrl = page.url();
+    const body = await this.readText(page);
+    const notices = await page.locator(NOTICES).allInnerTexts().catch(() => [] as string[]);
 
-    const successSelectors = [
-      '[role="alert"]',
-      '[role="status"]',
-      ".success",
-      ".confirmation",
-      ".application-success",
-      "[data-testid*='success']",
-      "[data-testid*='confirmation']",
-    ];
-
-    for (const selector of successSelectors) {
-      const locator = page.locator(selector);
-
-      if ((await locator.count()) === 0) {
-        continue;
-      }
-
-      const text = (
-        await locator.first().textContent()
-      )
-        ?.trim()
-        .toLowerCase();
-
-      if (
-        text &&
-        (
-          text.includes("success") ||
-          text.includes("submitted") ||
-          text.includes("application received") ||
-          text.includes("thank you") ||
-          text.includes("confirmation")
-        )
-      ) {
-        const confirmationId = await this.extractConfirmationId(page, text);
+    if (ALREADY_APPLIED.test(body) && !ALREADY_APPLIED.test(before)) {
+      return { verified: false, reason: "already applied", confirmationUrl };
+    }
+    for (const text of [...notices, body]) {
+      const match = CONFIRMATIONS.map((pattern) => text.match(pattern)?.[0]).find((found) => found && !before.includes(found));
+      if (match) {
         return {
           verified: true,
-          reason:
-            "Application confirmation detected.",
+          reason: `Confirmation text detected: "${match}".`,
           confirmationUrl,
-          confirmationId,
+          confirmationId: this.extractConfirmationIdFromText(body) ?? this.extractConfirmationIdFromUrl(confirmationUrl),
         };
       }
     }
-
-    const bodyText = (
-      await page.locator("body").innerText()
-    ).toLowerCase();
-
-    const successMessages = [
-      "application submitted",
-      "application received",
-      "application has been submitted",
-      "thank you for applying",
-      "thanks for applying",
-      "thanks for your application",
-      "thank you for your application",
-      "we've received your application",
-      "we have received your application",
-      "we received your application",
-      "your application was submitted",
-      "your application has been received",
-      "successfully submitted",
-      "application complete",
-      "you applied to",
-    ];
-
-    const matchedSuccessMessage =
-      successMessages.find((message) =>
-        bodyText.includes(message),
-      );
-
-    if (matchedSuccessMessage) {
-      return {
-        verified: true,
-        reason: `Confirmation text detected: "${matchedSuccessMessage}".`,
-        confirmationUrl,
-        confirmationId: this.extractConfirmationIdFromText(bodyText) || this.extractConfirmationIdFromUrl(confirmationUrl),
-      };
-    }
-
-    if (/\/(thanks|thank-you|confirmation|success|submitted|complete)(\/|\?|$)/i.test(confirmationUrl)) {
+    if (/\/(thanks|thank-you|thank_you|confirmation|success|submitted)(\/|\?|$)/i.test(confirmationUrl)) {
       return {
         verified: true,
         reason: "Employer confirmation URL detected after submit.",
@@ -101,84 +62,27 @@ class SubmissionVerificationTool {
         confirmationId: this.extractConfirmationIdFromUrl(confirmationUrl),
       };
     }
-
-    const alreadyAppliedMessages = [
-      "already applied",
-      "you have already applied",
-      "application already exists",
-      "you have submitted an application",
-      "already submitted an application",
-      "previously applied",
-    ];
-
-    const matchedAlreadyApplied = alreadyAppliedMessages.find((message) => bodyText.includes(message));
-
-    if (matchedAlreadyApplied) {
-      return {
-        verified: false,
-        reason: "already applied",
-        confirmationUrl,
-      };
-    }
-
-    const errorMessages = [
-      "required field",
-      "this field is required",
-      "please correct",
-      "something went wrong",
-      "application failed",
-      "unable to submit",
-      "could not submit",
-      "error submitting",
-    ];
-
-    const matchedErrorMessage =
-      errorMessages.find((message) =>
-        bodyText.includes(message),
-      );
-
-    if (matchedErrorMessage) {
-      return {
-        verified: false,
-        reason: `Submission error detected: "${matchedErrorMessage}".`,
-        confirmationUrl,
-      };
-    }
-
+    const error = body.match(ERRORS)?.[0];
     return {
       verified: false,
-      reason:
-        "Application submission could not be verified.",
+      reason: error ? `Submission error detected: "${error}".` : "Application submission could not be verified.",
       confirmationUrl,
     };
   }
 
-  private async extractConfirmationId(page: Page, seedText: string): Promise<string | undefined> {
-    const fromText = this.extractConfirmationIdFromText(seedText);
-    if (fromText) return fromText;
-    const body = (await page.locator("body").innerText().catch(() => "")).toLowerCase();
-    return this.extractConfirmationIdFromText(body) || this.extractConfirmationIdFromUrl(page.url());
-  }
-
+  /** A reference must be introduced as one and contain a digit; ordinary words are not references. */
   extractConfirmationIdFromText(text: string): string | undefined {
-    const confirmationMatch = text.match(
-      /(?:confirmation|application|reference)\s*(?:#|id|number|code)?\s*[:\-]?\s*([a-z0-9\-_]{5,32})/i,
-    );
-    return confirmationMatch?.[1];
+    return text.match(/(?:confirmation|application|reference)\s*(?:#|id|number|no\.?|code)\s*(?:is)?\s*[:#-]?\s*((?=[a-z0-9_-]*\d)[a-z0-9_-]{5,32})/i)?.[1];
   }
 
   extractConfirmationIdFromUrl(url: string): string | undefined {
     try {
-      const parsed = new URL(url);
-      const keys = ["confirmation", "confirmationId", "applicationId", "ref", "reference"];
-      for (const key of keys) {
-        const value = parsed.searchParams.get(key);
-        if (value && value.length >= 5) return value;
-      }
+      const { searchParams } = new URL(url);
+      return ["confirmation", "confirmationId", "applicationId", "reference"].map((key) => searchParams.get(key))
+        .find((value): value is string => !!value && value.length >= 5);
     } catch {
-      // ignore
+      return undefined;
     }
-    return undefined;
   }
 }
 

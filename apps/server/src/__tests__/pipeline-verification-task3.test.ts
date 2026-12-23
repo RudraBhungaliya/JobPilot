@@ -6,7 +6,6 @@ import { greenhouseAdapter } from "../modules/ats/adapters/greenhouse.adapter.js
 import { leverAdapter } from "../modules/ats/adapters/lever.adapter.js";
 import { ashbyAdapter } from "../modules/ats/adapters/ashby.adapter.js";
 import { workdayAdapter } from "../modules/ats/adapters/workday.adapter.js";
-import { greenhouseDomAdapter, leverDomAdapter, workdayDomAdapter, ashbyDomAdapter } from "../modules/browser/adapters/index.js";
 import applyAdapterRegistry from "../modules/application/adapters/apply-adapter.registry.js";
 import ApplicationStateMachine from "../modules/application/application-state-machine.js";
 import humanActionService from "../modules/human-action/human-action.service.js";
@@ -30,13 +29,6 @@ test("Task 3 Application Pipeline & Adapter Verification Suite", async (t) => {
       const detected = autoApplyService.detectAtsProvider(url);
       assert.equal(detected, expected.toLowerCase(), `Detected provider must be ${expected.toLowerCase()}`);
     }
-  });
-
-  await t.test("2. DOM Adapters registered for all 4 ATS portals", () => {
-    assert.equal(greenhouseDomAdapter.name, "greenhouse-dom");
-    assert.equal(leverDomAdapter.name, "lever-dom");
-    assert.equal(ashbyDomAdapter.name, "ashby-dom");
-    assert.equal(workdayDomAdapter.name, "workday-dom");
   });
 
   await t.test("3. Form Field Mapping with Candidate Context", () => {

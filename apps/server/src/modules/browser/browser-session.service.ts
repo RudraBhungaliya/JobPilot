@@ -1,0 +1,57 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import type { BrowserContext } from "playwright";
+import { prisma } from "@jobpilot/database";
+import { getEnv } from "../../config/env.js";
+import logger from "../../core/logger/logger.js";
+
+export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+const SESSION_DAYS = 14;
+
+/** Keeps candidates signed in at employers' sites between runs. */
+class BrowserSessionService {
+    private key(): Buffer {
+        return Buffer.from(hkdfSync("sha256", getEnv().JWT_SECRET, "", "jobpilot-browser-session", 32));
+    }
+
+    private encrypt(text: string, context: string): string {
+        const iv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", this.key(), iv).setAAD(Buffer.from(context));
+        const data = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
+        return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+    }
+
+    private decrypt(value: string, context: string): string {
+        const bytes = Buffer.from(value, "base64");
+        const decipher = createDecipheriv("aes-256-gcm", this.key(), bytes.subarray(0, 12)).setAAD(Buffer.from(context));
+        decipher.setAuthTag(bytes.subarray(12, 28));
+        return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8");
+    }
+
+    async save(userId: string, jobUrl: string, context: BrowserContext): Promise<void> {
+        const state = await context.storageState({ indexedDB: true });
+        if (state.cookies.length === 0 && state.origins.length === 0) return;
+        const host = new URL(jobUrl).hostname;
+        const data = {
+            state: this.encrypt(JSON.stringify(state), `${userId}:${host}`),
+            expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000),
+        };
+        await prisma.browserSession.upsert({ where: { userId_host: { userId, host } }, create: { userId, host, ...data }, update: data });
+        await prisma.browserSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    }
+
+    async load(userId: string, jobUrl: string): Promise<StorageState | null> {
+        const host = new URL(jobUrl).hostname;
+        const saved = await prisma.browserSession.findUnique({ where: { userId_host: { userId, host } } });
+        if (!saved || saved.expiresAt < new Date()) return null;
+        try {
+            return JSON.parse(this.decrypt(saved.state, `${userId}:${host}`)) as StorageState;
+        } catch {
+            // The secret has changed, so the candidate has to sign in again.
+            logger.warn("Saved browser session could not be read", { host });
+            return null;
+        }
+    }
+}
+
+export default new BrowserSessionService();

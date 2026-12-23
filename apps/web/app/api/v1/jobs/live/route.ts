@@ -1,35 +1,13 @@
 import { NextResponse } from "next/server";
+import { getBackendApiUrl, getBackendHeaders } from "@/lib/api-config";
 
-const BACKEND_API_URL = process.env.JOBPILOT_API_URL || process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const targetUrl = `${BACKEND_API_URL}/api/v1/jobs/live?${searchParams.toString()}`;
-
   try {
-    const authHeader = request.headers.get("authorization") || "";
-    const res = await fetch(targetUrl, {
-      method: "GET",
-      headers: {
-        "Accept": "application/json",
-        ...(authHeader ? { "Authorization": authHeader } : {}),
-      },
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      return NextResponse.json(
-        { success: false, count: 0, data: [], message: `Backend error: ${res.status}` },
-        { status: res.status }
-      );
-    }
-
-    const data = await res.json();
-    return NextResponse.json(data);
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, count: 0, data: [], message: error.message || "Failed to reach backend" },
-      { status: 502 }
-    );
+    const response = await fetch(`${getBackendApiUrl()}/api/v1/jobs/live${new URL(request.url).search}`, { headers: getBackendHeaders(request), cache: "no-store" });
+    return NextResponse.json(await response.json(), { status: response.status });
+  } catch {
+    return NextResponse.json({ success: false, message: "The JobPilot server is not reachable." }, { status: 502 });
   }
 }

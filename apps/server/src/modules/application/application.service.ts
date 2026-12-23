@@ -17,6 +17,7 @@ import type {
     UpdateApplicationDTO,
 } from "./application.validators.js";
 import { prisma } from "@jobpilot/database";
+import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 
 class ApplicationService {
     /**
@@ -39,7 +40,7 @@ class ApplicationService {
                 ? action.questions.map((question: any) => question.label || question.field || question.selector).filter(Boolean)
                 : [],
         }));
-        const firstAction = raw.humanActions?.[0];
+        const firstAction = raw.humanActions?.find((action: any) => !action.resolvedAt) ?? raw.humanActions?.[0];
         const answers = (firstAction?.answers && typeof firstAction.answers === "object") ? firstAction.answers : {};
         const questions: QuestionAnswerDTO[] = Array.isArray(firstAction?.questions)
             ? firstAction.questions.map((question: any, index: number) => {
@@ -64,7 +65,7 @@ class ApplicationService {
                     } else if (/experience/i.test(qLabel) || /experience/i.test(qKey)) {
                         const exp = prof.experiences?.[0];
                         if (exp) {
-                            resolvedAnswer = `${exp.title || "Software Engineer"} at ${exp.company || ""}`;
+                            resolvedAnswer = [exp.title, exp.company].filter(Boolean).join(" at ");
                         }
                     }
                 }
@@ -238,6 +239,10 @@ class ApplicationService {
             });
         }
 
+        if (data.status && isEmailedTransition(existing.status, data.status)) {
+            await sendApplicationStatusEmail(id, data.status, data.rejectionReason ?? data.failureReason);
+        }
+
         // Refetch latest record with all relations
         const fresh = await applicationRepository.findById(id);
         return this.formatApplicationDTO(fresh ?? updated);
@@ -259,7 +264,7 @@ class ApplicationService {
         );
 
         if (existing) {
-            if (existing.status === "SUBMITTED" || existing.status === "RUNNING") {
+            if (["SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "ACCEPTED", "RUNNING", "SUBMITTING"].includes(existing.status)) {
                 return { application: this.formatApplicationDTO(existing), created: false, skipped: true };
             }
             return { application: this.formatApplicationDTO(existing), created: false, skipped: false };

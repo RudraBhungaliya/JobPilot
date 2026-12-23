@@ -1,7 +1,10 @@
 import { getEnv } from "../../config/env.js";
 import logger from "../../core/logger/logger.js";
+import applyService from "../browser/apply.service.js";
 import browserPool from "../browser/browser.manager.js";
 import queueWorker from "../queue/queue.worker.js";
+import emailService from "../notification/email.service.js";
+import jobOpeningSync from "../sources/job-opening.sync.js";
 import rateLimiterService from "./rate-limiter.service.js";
 
 export type ShutdownPhase = "idle" | "stopping-queue" | "draining-workers" | "closing-browsers" | "stopping-limiter" | "done";
@@ -16,7 +19,8 @@ export class ShutdownService {
     this.signalListenersInstalled = true;
     const handler = (sig: string) => {
       logger.info(`ShutdownService: received ${sig}, initiating graceful shutdown`);
-      this.shutdown().catch((err) => {
+      // Open connections would otherwise keep the process, and its port, alive.
+      this.shutdown().then(() => process.exit(0)).catch((err) => {
         logger.error("ShutdownService: shutdown failed, forcing exit", { error: err instanceof Error ? err.message : String(err) });
         process.exit(1);
       });
@@ -35,6 +39,8 @@ export class ShutdownService {
       try {
         this.phase = "stopping-queue";
         queueWorker.stop();
+        emailService.stopOutboxWorker();
+        await jobOpeningSync.stop();
         try {
           const { default: loopExecutionEngine } = await import("../loop/loop-execution.engine.js");
           loopExecutionEngine.stopScheduler();
@@ -47,6 +53,7 @@ export class ShutdownService {
         logger.info(`ShutdownService: workers drained (${Date.now() - start}ms, active=${queueWorker.activeCount})`);
 
         this.phase = "closing-browsers";
+        await applyService.closeHeld();
         await browserPool.closeAll();
         logger.info(`ShutdownService: browsers closed (${Date.now() - start}ms)`);
 
