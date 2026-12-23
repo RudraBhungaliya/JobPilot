@@ -168,7 +168,7 @@ export class ApplicationStateMachine {
             } else if (req.newStatus === "QUEUED" || req.newStatus === "RESUMED") {
                 emailService.clearApplicationAlertHistory(req.applicationId);
                 await prisma.applicationQueue.updateMany({
-                    where: { applicationId: req.applicationId },
+                    where: { applicationId: req.applicationId, status: { not: "PROCESSING" } },
                     data: {
                         status: "QUEUED",
                         lockedAt: null,

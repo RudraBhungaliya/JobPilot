@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Browser, BrowserContext } from "playwright";
 
 import { getEnv } from "../../config/env.js";
+import logger from "../../core/logger/logger.js";
 import type {
   AcquireResult,
   BrowserCtxFactory,
@@ -201,38 +202,14 @@ class BrowserPool {
     if (!entry) return;
 
     try {
+      for (const page of entry.context.pages?.() ?? []) await page.close();
       await entry.context.clearCookies();
-    } catch {
-      // ignore
-    }
-
-    try {
-      const pages = entry.context.pages?.() ?? [];
-      for (const page of pages) {
-        try {
-          await page.evaluate(() => {
-            try {
-              window.localStorage.clear();
-            } catch {
-              // ignore
-            }
-            try {
-              window.sessionStorage.clear();
-            } catch {
-              // ignore
-            }
-          });
-        } catch {
-          // ignore
-        }
-        try {
-          await page.close();
-        } catch {
-          // ignore
-        }
-      }
-    } catch {
-      // ignore
+      await entry.context.setStorageState?.({ cookies: [], origins: [] });
+    } catch (error) {
+      // One candidate's sign-in must never reach another, so drop the browser.
+      logger.warn("Browser could not be cleaned and is discarded", { error: String(error).slice(0, 200) });
+      this.pool.delete(id);
+      await entry.browser.close?.().catch(() => {});
     }
 
     entry.released = true;

@@ -462,11 +462,12 @@ test("Auto-Apply Execution Module Suite", async (t) => {
         const origTryApi = applyAdapterRegistry.tryApiApply;
         const origApplyAdapter = applyService.applyWithAdapter;
         const origMarkCompleted = applicationQueueService.markCompleted;
-        const origMarkFailed = applicationQueueService.markFailed;
+        const origMarkWaiting = applicationQueueService.markWaitingForUser;
+        const origCreateAction = humanActionService.createAction;
 
         let completedCalled = false;
-        let failedReason = "";
-        let retryAllowed = false;
+        let waitingReason = "";
+        let question = "";
 
         (prisma as any).application.findUnique = async () => ({
             id: "app-no-fake",
@@ -514,10 +515,13 @@ test("Auto-Apply Execution Module Suite", async (t) => {
             return {} as any;
         };
 
-        applicationQueueService.markFailed = async (id: string, reason: string, isTransient: boolean) => {
-            failedReason = reason;
-            retryAllowed = isTransient;
-            return { id, status: "FAILED" } as any;
+        applicationQueueService.markWaitingForUser = async (id: string, reason: string) => {
+            waitingReason = reason;
+            return { id, status: "WAITING_FOR_USER" } as any;
+        };
+        humanActionService.createAction = async (input: any) => {
+            question = input.questions[0].type;
+            return { id: "action-1" } as any;
         };
 
         try {
@@ -531,8 +535,8 @@ test("Auto-Apply Execution Module Suite", async (t) => {
 
             assert.equal(result, false, "Must not mark success when unverified");
             assert.equal(completedCalled, false, "Must strictly never mark completed");
-            assert.ok(failedReason.includes("could not be verified"), "Must record external verification failure");
-            assert.equal(retryAllowed, true, "Transient failure allows retry");
+            assert.ok(waitingReason.includes("could not be verified"), "Must record external verification failure");
+            assert.equal(question, "retry", "The candidate decides whether to try again");
         } finally {
             (prisma as any).application.findUnique = origFindUnique;
             (prisma as any).application.findFirst = origFindFirst;
@@ -541,7 +545,8 @@ test("Auto-Apply Execution Module Suite", async (t) => {
             applyAdapterRegistry.tryApiApply = origTryApi;
             applyService.applyWithAdapter = origApplyAdapter;
             applicationQueueService.markCompleted = origMarkCompleted;
-            applicationQueueService.markFailed = origMarkFailed;
+            applicationQueueService.markWaitingForUser = origMarkWaiting;
+            humanActionService.createAction = origCreateAction;
         }
     });
 });

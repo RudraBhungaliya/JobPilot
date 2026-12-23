@@ -29,74 +29,22 @@ export async function syncAnswersToProfile(
 
     const profileUpdates: Record<string, any> = {};
 
-    const eduVal =
-        answers["missing-field-education-history"] ||
-        answers["Education History"] ||
-        answers["education"] ||
-        answers["highestDegree"];
-    if (eduVal && typeof eduVal === "string" && eduVal.trim()) {
-        let inst = eduVal.trim();
-        let deg = "Undergraduate Degree";
-        if (inst.includes(".")) {
-            const parts = inst.split(".");
-            inst = parts[0]?.trim() || inst;
-            deg = parts.slice(1).join(".").trim() || deg;
-        } else if (inst.includes(",")) {
-            const parts = inst.split(",");
-            inst = parts[0]?.trim() || inst;
-            deg = parts.slice(1).join(",").trim() || deg;
-        }
-        if (profile.educations.length === 0) {
-            await prisma.profileEducation.create({
-                data: {
-                    profileId: profile.id,
-                    institution: inst,
-                    degree: deg,
-                    currentlyStudying: true,
-                },
-            });
-        } else {
-            await prisma.profileEducation.update({
-                where: { id: profile.educations[0]!.id },
-                data: { institution: inst, degree: deg },
-            });
-        }
+    // Only complete an empty history, and only with what the candidate wrote.
+    const education = String(answers["missing-field-education-history"] ?? answers["Education History"] ?? "").trim();
+    if (education && profile.educations.length === 0) {
+        const separator = education.includes(". ") ? ". " : ",";
+        const [institution = education, ...degree] = education.split(separator);
+        await prisma.profileEducation.create({
+            data: { profileId: profile.id, institution: institution.trim(), degree: degree.join(separator).trim() },
+        });
     }
 
-    const expVal =
-        answers["missing-field-work-experience"] ||
-        answers["Work Experience"] ||
-        answers["experience"];
-    if (expVal && typeof expVal === "string" && expVal.trim()) {
-        let comp = expVal.trim();
-        let title = profile.currentTitle || "Software Engineer";
-        if (comp.includes("@")) {
-            const parts = comp.split("@");
-            title = parts[0]?.trim() || title;
-            comp = parts[1]?.trim() || comp;
-        } else if (comp.includes(" at ")) {
-            const parts = comp.split(" at ");
-            title = parts[0]?.trim() || title;
-            comp = parts[1]?.trim() || comp;
-        }
-        if (profile.experiences.length === 0) {
-            await prisma.profileExperience.create({
-                data: {
-                    profileId: profile.id,
-                    company: comp,
-                    title,
-                    description: expVal.trim(),
-                    currentlyWorking: true,
-                },
-            });
-        } else {
-            await prisma.profileExperience.update({
-                where: { id: profile.experiences[0]!.id },
-                data: { company: comp, title, description: expVal.trim() },
-            });
-        }
-        profileUpdates.currentCompany = comp;
-        profileUpdates.currentTitle = title;
+    const experience = String(answers["missing-field-work-experience"] ?? answers["Work Experience"] ?? "").trim();
+    if (experience && profile.experiences.length === 0) {
+        const [, title = "", company = experience] = experience.match(/^(.+?)\s*(?:@| at )\s*(.+)$/i) ?? [];
+        await prisma.profileExperience.create({
+            data: { profileId: profile.id, company: company.trim(), title: title.trim(), description: experience },
+        });
     }
 
     for (const [key, rawVal] of Object.entries(answers)) {
@@ -104,6 +52,8 @@ export async function syncAnswersToProfile(
         const strVal = String(rawVal).trim();
         if (!strVal) continue;
         const lowerKey = key.toLowerCase();
+        // Long questions, and questions about other people, only look like profile fields.
+        if (key.length > 60 || /referr|reference|emergency|manager|supervisor|spouse|parent/.test(lowerKey)) continue;
 
         if (/first.?name|missing-field-first-name/.test(lowerKey)) profileUpdates.firstName = strVal;
         else if (/last.?name|missing-field-last-name/.test(lowerKey)) profileUpdates.lastName = strVal;
@@ -121,7 +71,8 @@ export async function syncAnswersToProfile(
         else if (/gender/.test(lowerKey) && !profile.gender) profileUpdates.gender = strVal;
         else if (/nationality|citizenship/.test(lowerKey) && !profile.nationality) profileUpdates.nationality = strVal;
         else if (/work.?auth|authorized.*work|legally.*work|right.?to.?work/.test(lowerKey)) {
-            profileUpdates.workAuthorization = strVal;
+            // "Yes" answers one employer's question about one country. It says nothing in general.
+            if (parseBooleanAnswer(rawVal) === null) profileUpdates.workAuthorization = strVal;
         } else if (/visa.?status/.test(lowerKey)) {
             profileUpdates.visaStatus = strVal;
         } else if (/sponsor/.test(lowerKey)) {

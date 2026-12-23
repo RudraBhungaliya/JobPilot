@@ -264,7 +264,7 @@ class ApplicationService {
         );
 
         if (existing) {
-            if (existing.status === "SUBMITTED" || existing.status === "RUNNING") {
+            if (["SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "ACCEPTED", "RUNNING", "SUBMITTING"].includes(existing.status)) {
                 return { application: this.formatApplicationDTO(existing), created: false, skipped: true };
             }
             return { application: this.formatApplicationDTO(existing), created: false, skipped: false };

@@ -49,6 +49,8 @@ model User {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  browserSessions BrowserSession[]
 }
 
 model Company {
@@ -183,6 +185,7 @@ model Application {
   notifications     Notification[]
   auditLogs         AuditLog[]
   humanActions      HumanAction[]
+  checkpoint        ApplicationCheckpoint?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -902,4 +905,48 @@ model JobBoard {
   nextSyncAt   DateTime  @default(now())
 
   @@index([nextSyncAt])
+}
+
+/// Where an unfinished application stopped, so that it can continue from there.
+model ApplicationCheckpoint {
+  id String @id @default(cuid())
+
+  applicationId String      @unique
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  url  String
+  step Int    @default(1)
+
+  /// Answers already given on the employer's form: { label: value }
+  answers Json @default("{}")
+
+  /// Set just before pressing submit. Never submit again without asking.
+  submitAttempted Boolean @default(false)
+
+  /// Why it stopped: challenge, sign_in, missing_fields, unconfirmed or error.
+  /// Null while the application is being filled in.
+  kind     String?
+  reason   String?
+  pausedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// A candidate's sign-in state at one employer. The state is encrypted.
+model BrowserSession {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  host      String
+  state     String
+  expiresAt DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, host])
+  @@index([expiresAt])
 }

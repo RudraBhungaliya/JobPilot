@@ -1,238 +1,185 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import applicationSubmitService from "../modules/application/application-submit.service.js";
-import applicationService from "../modules/application/application.service.js";
-import auditService from "../modules/audit/audit.service.js";
-import notificationService from "../modules/notification/notification.service.js";
-import applyAdapterRegistry from "../modules/application/adapters/apply-adapter.registry.js";
-import browserPool from "../modules/browser/browser.manager.js";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { prisma } from "@jobpilot/database";
-import formTool from "../modules/agent/tools/form.tool.js";
+import formTool, { type CompleteApplicationOptions } from "../modules/agent/tools/form.tool.js";
+import autoFillNode from "../modules/agent/nodes/auto-fill.node.js";
+import type { AgentStateType } from "../modules/agent/graph/state.js";
+import applicationSubmitService from "../modules/application/application-submit.service.js";
+import checkpoints from "../modules/application/application-checkpoint.service.js";
+import tailoringService from "../modules/ai/tailoring.service.js";
+import applyService from "../modules/browser/apply.service.js";
+import browserPool from "../modules/browser/browser.manager.js";
+import emailService from "../modules/notification/email.service.js";
+import humanActionService from "../modules/human-action/human-action.service.js";
+import atsRateLimiter from "../modules/queue/ats-rate-limiter.js";
+import applicationQueueService from "../modules/queue/application-queue.service.js";
+import { startForms } from "./fixtures/application-forms.js";
 
-test("ApplicationSubmitService (TR-18.1 to TR-18.4)", async (t) => {
-  const origUpdateApp = applicationService.updateApplication;
-  const origAuditCreate = auditService.create;
-  const origNotifCreate = notificationService.create;
-  applicationService.updateApplication = async () => ({} as any);
-  auditService.create = async () => ({} as any);
-  notificationService.create = async () => ({} as any);
+process.env.REQUIRE_SUBMISSION_APPROVAL = "false";
 
-  t.after(() => {
-    applicationService.updateApplication = origUpdateApp;
-    auditService.create = origAuditCreate;
-    notificationService.create = origNotifCreate;
-  });
+test("Applications stop at a checkpoint and continue after the candidate acts", async (t) => {
+    const forms = await startForms();
+    const resumePath = join(tmpdir(), `resume-${process.pid}.pdf`);
+    const complete = formTool.completeApplication.bind(formTool);
+    let userId = "";
+    let companyId = "";
+    let resumeId = "";
 
-  await t.test("TR-18.1: Successful API apply path → application status SUBMITTED", async () => {
-    const origFind = (prisma as any).application.findFirst;
-    const origTryApi = applyAdapterRegistry.tryApiApply;
-    const origTransSubmitted = (applicationSubmitService as any)._transitionSubmitted;
-
-    let submittedCalled = false;
-    let transitionToken = "";
-
-    (prisma as any).application.findFirst = async () => ({
-      id: "app-api-1",
-      userId: "u1",
-      jobId: "j1",
-      resumeId: "res-1",
-      attempts: 0,
-      job: { id: "j1", title: "Software Engineer", url: "https://boards.greenhouse.io/test/jobs/1", company: { name: "TestCo" } },
-      resume: { id: "res-1", title: "CV.pdf" },
-      profile: {
-        firstName: "Alex",
-        lastName: "Rivera",
-        email: "alex@example.com",
-        phone: "1234567890",
-        educations: [{ id: "edu-1", degree: "B.S." }],
-        experiences: [{ id: "exp-1", title: "SWE" }],
-      },
+    t.before(async () => {
+        await writeFile(resumePath, "%PDF-1.4");
+        t.mock.method(atsRateLimiter, "waitForSlot", async () => {});
+        t.mock.method(tailoringService, "tailorForJob", async () => ({ confidence: "HIGH", questionAnswers: {} }) as never);
+        t.mock.method(emailService as any, "deliver", async () => ({ success: true, id: "test" }));
+        t.mock.method(formTool, "completeApplication", (page: any, options: CompleteApplicationOptions) => complete(page, { ...options, submitWaitMs: 3_000 }));
+        const user = await prisma.user.create({
+            data: {
+                email: `submit-${Date.now()}@example.com`, password: "x",
+                profile: { create: {
+                    firstName: "Asha", lastName: "Rao", email: "asha@example.com", phone: "+91 98765 43210", city: "Pune",
+                    educations: { create: { degree: "B.Tech", institution: "Example University" } },
+                    experiences: { create: { company: "Acme", title: "Engineer" } },
+                } },
+            },
+        });
+        userId = user.id;
+        companyId = (await prisma.company.create({ data: { userId, name: "Example" } })).id;
+        resumeId = (await prisma.resume.create({ data: { userId, title: "Resume", originalName: "asha.pdf", fileUrl: resumePath, status: "READY", extractedText: "Asha Rao, engineer" } })).id;
+    });
+    t.beforeEach(() => { forms.submissions.length = 0; });
+    t.after(async () => {
+        await applyService.closeHeld();
+        await browserPool.closeAll();
+        await forms.close();
+        await prisma.user.delete({ where: { id: userId } });
+        await rm(resumePath, { force: true });
     });
 
-    applyAdapterRegistry.tryApiApply = async () => ({
-      success: true,
-      confirmationId: "CONF-API-12345",
-      requiresBrowserFallback: false,
-    });
-
-    (applicationSubmitService as any)._transitionSubmitted = async (
-      userId: string,
-      appId: string,
-      raw: any,
-      jobTitle: string,
-      compName: string,
-      token: string
-    ) => {
-      submittedCalled = true;
-      transitionToken = token;
+    const createJob = (path: string) => prisma.job.create({ data: { userId, companyId, title: `Engineer ${path}`, location: "Pune", url: `${forms.url}${path}` } });
+    const start = async (path: string) => {
+        const job = await createJob(path);
+        const { id } = await prisma.application.create({ data: { userId, jobId: job.id, resumeId, status: "QUEUED" } });
+        await applicationSubmitService.submitApplication(userId, id);
+        return id;
+    };
+    const read = (id: string) => prisma.application.findUniqueOrThrow({ where: { id }, include: { checkpoint: true, queueRecord: true } });
+    const pending = async (id: string) => (await humanActionService.getPendingActions(userId, id))[0]!;
+    const act = async (id: string, answers: Record<string, string>) => {
+        await humanActionService.resolveAction(userId, (await pending(id)).id, answers);
+        await applicationSubmitService.submitApplication(userId, id);
+        return read(id);
     };
 
-    try {
-      await applicationSubmitService.submitApplication("u1", "app-api-1");
-      assert.equal(submittedCalled, true);
-      assert.equal(transitionToken, "CONF-API-12345");
-    } finally {
-      (prisma as any).application.findFirst = origFind;
-      applyAdapterRegistry.tryApiApply = origTryApi;
-      (applicationSubmitService as any)._transitionSubmitted = origTransSubmitted;
-    }
-  });
+    await t.test("a missing answer pauses, and only the candidate can continue it", async () => {
+        const id = await start("/job");
+        const paused = await read(id);
+        assert.equal(paused.status, "WAITING_FOR_USER");
+        assert.equal(paused.queueRecord?.status, "WAITING_FOR_USER");
+        assert.equal(paused.checkpoint?.kind, "missing_fields");
+        assert.equal(paused.checkpoint?.url, `${forms.url}/wizard`);
+        assert.deepEqual((await pending(id)).questions, [{ selector: "What is your badge colour?", label: "What is your badge colour?", type: "text", required: true, hint: "Your profile and resume do not answer this question." }]);
 
-  await t.test("TR-18.2: API fallback → browser path executed; browser pool acquire once", async () => {
-    const origFind = (prisma as any).application.findFirst;
-    const origTryApi = applyAdapterRegistry.tryApiApply;
-    const origAcquire = browserPool.acquire;
-    const origTransSubmitted = (applicationSubmitService as any)._transitionSubmitted;
+        await applicationSubmitService.submitApplication(userId, id);
+        await applicationQueueService.enqueue({ applicationId: id, userId });
+        assert.equal((await read(id)).queueRecord?.status, "WAITING_FOR_USER", "nothing restarts it automatically");
+        assert.equal(forms.submissions.length, 0);
 
-    let acquireCalls = 0;
-
-    (prisma as any).application.findFirst = async () => ({
-      id: "app-browser-1",
-      userId: "u1",
-      jobId: "j1",
-      resumeId: "res-1",
-      job: { id: "j1", title: "Software Engineer", url: "https://example.com/jobs/1", company: { name: "TestCo" } },
-      resume: { id: "res-1", title: "CV.pdf" },
-      profile: {
-        firstName: "Alex",
-        lastName: "Rivera",
-        email: "alex@example.com",
-        phone: "1234567890",
-        educations: [{ id: "edu-1", degree: "B.S." }],
-        experiences: [{ id: "exp-1", title: "SWE" }],
-      },
+        const done = await act(id, { "What is your badge colour?": "Blue" });
+        assert.equal(done.status, "APPLIED", done.failureReason ?? "");
+        assert.equal(done.checkpoint, null);
+        assert.equal(done.confirmationCode, null, "no confirmation number is invented");
+        assert.equal(forms.submissions.length, 1);
+        assert.deepEqual(forms.submissions[0]!.fields.badge, ["Blue"]);
     });
 
-    // API fails -> trigger browser fallback
-    applyAdapterRegistry.tryApiApply = async () => ({ success: false, requiresBrowserFallback: true });
+    await t.test("an unconfirmed submission is never repeated without permission", async () => {
+        const id = await start("/silent");
+        assert.equal((await read(id)).checkpoint?.kind, "unconfirmed");
+        assert.equal((await read(id)).checkpoint?.submitAttempted, true);
 
-    browserPool.acquire = async () => {
-      acquireCalls++;
-      return {
-        id: "mock-context-id",
-        context: {
-          newPage: async () => ({
-            goto: async () => {},
-            close: async () => {},
-          }),
-        },
-        release: async () => {},
-      } as any;
-    };
-
-    (applicationSubmitService as any)._transitionSubmitted = async () => {};
-
-    try {
-      await applicationSubmitService.submitApplication("u1", "app-browser-1");
-      assert.equal(acquireCalls, 1, "Browser pool should acquire exactly once on browser fallback path");
-    } finally {
-      (prisma as any).application.findFirst = origFind;
-      applyAdapterRegistry.tryApiApply = origTryApi;
-      browserPool.acquire = origAcquire;
-      (applicationSubmitService as any)._transitionSubmitted = origTransSubmitted;
-    }
-  });
-
-  await t.test("TR-18.3: Missing profile fields → WAITING_FOR_USER + HumanAction record created", async () => {
-    const origFind = (prisma as any).application.findFirst;
-    const origTransMissing = (applicationSubmitService as any)._transitionWaitingForUserMissingFields;
-
-    let missingFieldsPassed: string[] = [];
-
-    (prisma as any).application.findFirst = async () => ({
-      id: "app-missing-1",
-      userId: "u1",
-      jobId: "j1",
-      resumeId: "res-1",
-      job: { id: "j1", title: "Software Engineer", url: "https://example.com/jobs/1", company: { name: "TestCo" } },
-      resume: { id: "res-1", title: "CV.pdf" },
-      profile: {
-        firstName: "Alex",
-        lastName: "", // missing
-        email: "alex@example.com",
-        phone: "", // missing
-        educations: [], // missing
-        experiences: [],
-      },
+        assert.equal((await act(id, { checkpoint: "RESOLVED" })).status, "WAITING_FOR_USER", "an unrelated answer is not permission");
+        assert.equal(forms.submissions.length, 1);
+        await act(id, { submission_outcome: "retry" });
+        assert.equal(forms.submissions.length, 2);
+        const done = await act(id, { submission_outcome: "submitted" });
+        assert.equal(done.status, "APPLIED");
+        assert.equal(forms.submissions.length, 2);
     });
 
-    (applicationSubmitService as any)._transitionWaitingForUserMissingFields = async (
-      userId: string,
-      appId: string,
-      raw: any,
-      missing: string[]
-    ) => {
-      missingFieldsPassed = missing;
-    };
-
-    try {
-      await applicationSubmitService.submitApplication("u1", "app-missing-1");
-      assert.ok(missingFieldsPassed.includes("Last name"));
-      assert.ok(missingFieldsPassed.includes("Phone number"));
-      assert.ok(missingFieldsPassed.some((m) => m.includes("education")));
-    } finally {
-      (prisma as any).application.findFirst = origFind;
-      (applicationSubmitService as any)._transitionWaitingForUserMissingFields = origTransMissing;
-    }
-  });
-
-  await t.test("TR-18.4: CAPTCHA detected → WAITING_FOR_USER + notification created", async () => {
-    const origFind = (prisma as any).application.findFirst;
-    const origTryApi = applyAdapterRegistry.tryApiApply;
-    const origAcquire = browserPool.acquire;
-    const origDetectCaptcha = formTool.detectHumanVerification;
-    const origTransCaptcha = (applicationSubmitService as any)._transitionCaptcha;
-
-    let captchaTransitionCalled = false;
-
-    (prisma as any).application.findFirst = async () => ({
-      id: "app-captcha-1",
-      userId: "u1",
-      jobId: "j1",
-      resumeId: "res-1",
-      job: { id: "j1", title: "Software Engineer", url: "https://example.com/jobs/1", company: { name: "TestCo" } },
-      resume: { id: "res-1", title: "CV.pdf" },
-      profile: {
-        firstName: "Alex",
-        lastName: "Rivera",
-        email: "alex@example.com",
-        phone: "1234567890",
-        educations: [{ id: "edu-1", degree: "B.S." }],
-        experiences: [{ id: "exp-1", title: "SWE" }],
-      },
+    await t.test("a crash after pressing submit asks the candidate", async () => {
+        const job = await createJob("/simple");
+        const { id } = await prisma.application.create({ data: { userId, jobId: job.id, resumeId, status: "QUEUED" } });
+        await checkpoints.saveProgress(id, { url: job.url, step: 1, answers: {}, submitAttempted: true });
+        await applicationSubmitService.submitApplication(userId, id);
+        assert.equal((await read(id)).checkpoint?.kind, "unconfirmed");
+        assert.equal(forms.submissions.length, 0);
     });
 
-    applyAdapterRegistry.tryApiApply = async () => ({ success: false, requiresBrowserFallback: true });
-
-    browserPool.acquire = async () => ({
-      id: "mock-ctx",
-      context: {
-        newPage: async () => ({
-          goto: async () => {},
-          close: async () => {},
-        }),
-      },
-      release: async () => {},
-    } as any);
-
-    formTool.detectHumanVerification = async () => ({
-      detected: true,
-      message: "Cloudflare Turnstile challenge present",
+    await t.test("an unexpected error keeps the progress and waits", async () => {
+        const failing = t.mock.method(applyService, "applyWithAdapter", async () => { throw new Error("Browser crashed"); });
+        const id = await start("/simple");
+        failing.mock.restore();
+        const paused = await read(id);
+        assert.equal(paused.status, "WAITING_FOR_USER");
+        assert.equal(paused.checkpoint?.kind, "error");
+        assert.equal((await act(id, { retry: "yes" })).status, "APPLIED");
+        assert.equal(forms.submissions.length, 1);
     });
 
-    (applicationSubmitService as any)._transitionCaptcha = async () => {
-      captchaTransitionCalled = true;
-    };
+    await t.test("a one-time code is entered on the page that asked for it", async () => {
+        const id = await start("/code");
+        assert.equal(((await pending(id)).questions as any)[0].type, "2fa");
+        const code = forms.submissions.find(({ path }) => path === "/code-sent")!.fields.code![0]!;
+        assert.equal((await act(id, { one_time_code: code })).status, "APPLIED");
+        assert.equal(forms.submissions.filter(({ path }) => path === "/code-sent").length, 1);
+    });
 
-    try {
-      await applicationSubmitService.submitApplication("u1", "app-captcha-1");
-      assert.equal(captchaTransitionCalled, true);
-    } finally {
-      (prisma as any).application.findFirst = origFind;
-      applyAdapterRegistry.tryApiApply = origTryApi;
-      browserPool.acquire = origAcquire;
-      formTool.detectHumanVerification = origDetectCaptcha;
-      (applicationSubmitService as any)._transitionCaptcha = origTransCaptcha;
-    }
-  });
+    await t.test("the candidate signs in once, and the session is kept encrypted", async () => {
+        const id = await start("/members");
+        assert.equal((await read(id)).checkpoint?.kind, "sign_in");
+        await applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: `${forms.url}/members`, url: `${forms.url}/members` });
+        const page = (applyService as any).held.get(id).page;
+        await page.fill("[name=pw]", "only-the-candidate-knows");
+        await Promise.all([page.waitForEvent("load"), page.click("button")]);
+        assert.equal((await act(id, { sign_in: "done" })).status, "APPLIED");
+
+        const session = await prisma.browserSession.findFirstOrThrow({ where: { userId } });
+        assert.doesNotMatch(session.state, /signed_in/);
+        assert.equal((await read(await start("/members"))).status, "APPLIED", "the next application does not ask again");
+    });
+
+    await t.test("another candidate does not inherit the session", async () => {
+        const acquired = await browserPool.acquire();
+        const state = await acquired.context.storageState();
+        await acquired.release();
+        assert.deepEqual(state, { cookies: [], origins: [] });
+    });
+
+    await t.test("a closed job fails without asking anything", async () => {
+        const id = await start("/closed");
+        assert.equal((await read(id)).status, "FAILED");
+        assert.equal(await pending(id), undefined);
+    });
+
+    await t.test("two attempts at once send one application", async () => {
+        const job = await createJob("/simple?two");
+        const { id } = await prisma.application.create({ data: { userId, jobId: job.id, resumeId, status: "QUEUED" } });
+        await Promise.all([applicationSubmitService.submitApplication(userId, id), applicationSubmitService.submitApplication(userId, id)]);
+        assert.equal(forms.submissions.length, 1);
+    });
+
+    await t.test("the agent applies to every selected job, even if one has to wait", async () => {
+        const [waiting, direct] = [await createJob("/login?agent"), await createJob("/simple?agent")];
+        const result = await autoFillNode.execute({
+            userId, resume: { id: resumeId }, tailoringInstructions: [], errors: [], history: [],
+            selectedJobs: [waiting, direct].map((job) => ({ id: job.id, title: job.title, company: "Example", url: job.url })),
+        } as unknown as AgentStateType);
+        assert.deepEqual(result.errors, []);
+        assert.deepEqual(result.applications?.map(({ status }) => status), ["WAITING_FOR_USER", "APPLIED"]);
+        assert.equal(result.plannerAction, "WAITING_FOR_USER");
+    });
+
+    assert.ok(await readFile(resumePath));
 });
