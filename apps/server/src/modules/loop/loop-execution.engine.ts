@@ -1,6 +1,6 @@
 import { prisma } from "@jobpilot/database";
-import { MIN_LISTED_SCORE, vacancyKey } from "../matching/job-suitability.js";
-import { REMOTE_FEED_SOURCES } from "../sources/live-ats.service.js";
+import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, roleFitScore, vacancyKey, type CandidateFit } from "../matching/job-suitability.js";
+import { AUTO_APPLY_SOURCES, REMOTE_FEED_SOURCES } from "../sources/live-ats.service.js";
 import liveAtsService from "../sources/live-ats.service.js";
 import type { SourceJob } from "../sources/source.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
@@ -34,6 +34,8 @@ export interface RunLoopResponse {
   }>;
   message?: string;
 }
+
+const MAX_SIMILAR_JOBS = 20;
 
 export class LoopExecutionEngine {
   private timer: NodeJS.Timeout | null = null;
@@ -129,7 +131,7 @@ export class LoopExecutionEngine {
       const excluded = (loop.excludedCompanies || []).map((c) => c.toLowerCase().trim()).filter(Boolean);
       const included = (loop.includedCompanies || []).map((c) => c.toLowerCase().trim()).filter(Boolean);
 
-      const candidateJobs = Array.from(discoveredJobsMap.values()).filter((j) => {
+      const allowed = (j: SourceJob) => {
         const comp = (j.company || "").toLowerCase().trim();
         // Feeds republish adverts that cannot be verified with the employer.
         if (REMOTE_FEED_SOURCES.includes(j.source)) return false;
@@ -140,7 +142,8 @@ export class LoopExecutionEngine {
           return false;
         }
         return true;
-      });
+      };
+      const candidateJobs = Array.from(discoveredJobsMap.values()).filter(allowed);
 
       // 6. Connect newly discovered real jobs to candidate's actual profile/resume
       const candidateContext = await jobMatchingService.getRealCandidateContext(loop.userId, loop.resumeId);
@@ -160,9 +163,9 @@ export class LoopExecutionEngine {
 
       // Match and rank candidate jobs against candidate profile and loop criteria
       const vacancies = new Set<string>();
-      const rankedCandidateJobs = jobMatchingService.matchAndRankJobs(
+      const rankSuitable = (found: SourceJob[]) => jobMatchingService.matchAndRankJobs(
         candidateContext,
-        candidateJobs.map((j) => ({
+        found.map((j) => ({
           externalId: j.externalId,
           source: j.source,
           title: j.title,
@@ -181,6 +184,18 @@ export class LoopExecutionEngine {
         const key = vacancyKey(job);
         return vacancies.has(key) ? false : vacancies.add(key);
       });
+      const rankedCandidateJobs = rankSuitable(candidateJobs);
+
+      // Few employers use exactly the wanted title. Free places go to the same kind of
+      // work at the candidate's level, on boards where the application can be automated.
+      const readyToApply = rankedCandidateJobs.filter(({ job }) => AUTO_APPLY_SOURCES.includes(job.source ?? "")).length;
+      if (readyToApply < loop.dailyApplicationLimit) {
+        const fit = buildCandidateFit(candidateContext, loop.targetJobTitles);
+        const similar = await this.findSimilarJobs(fit, targetLocations, remote);
+        const unseen = similar.filter((j) => allowed(j) && !discoveredJobsMap.has(j.url.trim()));
+        for (const j of unseen) discoveredJobsMap.set(j.url.trim(), j);
+        rankedCandidateJobs.push(...rankSuitable(unseen).slice(0, MAX_SIMILAR_JOBS));
+      }
 
       // Deduplicate against PostgreSQL database and persist real jobs
       const discoveryLimit = loop.dailyDiscoveryLimit || 50;
@@ -417,6 +432,24 @@ export class LoopExecutionEngine {
 
       throw err;
     }
+  }
+
+  private async findSimilarJobs(fit: CandidateFit, locations: string[], remote?: boolean): Promise<SourceJob[]> {
+    if (fit.targetTitles.length === 0) return [];
+    const found: SourceJob[] = [];
+    for (const location of locations.length > 0 ? locations : [undefined]) {
+      const jobs = await liveAtsService.searchSources(
+        AUTO_APPLY_SOURCES,
+        { keyword: "", location, remote, indiaOnly: !location },
+        500,
+        (opening) => roleFitScore(fit, opening.title) >= 90 && findUnsuitable(fit, opening) === null,
+      ).catch((error) => {
+        logger.warn("LoopExecutionEngine: similar jobs could not be searched", { location, error: String(error).slice(0, 200) });
+        return [];
+      });
+      found.push(...jobs);
+    }
+    return [...new Map(found.map((job) => [job.url, job])).values()];
   }
 
   /**

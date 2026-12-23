@@ -44,6 +44,15 @@ test("One shared keyword is not enough outside the candidate's own field", () =>
     assert.equal(findSkillGap(student, "Data Engineer", 1, 0)?.reason, "skills");
 });
 
+test("A level such as Intern does not make every internship fit", () => {
+    const loop = buildCandidateFit({ currentTitle: "SDE Intern", yearsOfExperience: 0.1, country: "India", educations: [] } as never, ["SDE Intern", "Intern", "Software Engineering Intern"]);
+    const reason = (title: string) => findUnsuitable(loop, { title, location: "Bengaluru, India" } as never, [], now)?.reason ?? null;
+    for (const title of ["Talent Acquisition Intern", "Talent Branding Intern", "Product Management Intern", "Mechanical Engineering Intern"]) assert.equal(reason(title), "role", title);
+    for (const title of ["Software Engineering Intern", "Software Engineer Intern", "Associate SDE"]) assert.equal(reason(title), null, title);
+    // With nothing but a level, the candidate's own profile decides.
+    assert.deepEqual(buildCandidateFit({ currentTitle: "SDE Intern", educations: [] } as never, ["Intern"]).targetTitles, ["SDE Intern"]);
+});
+
 test("Copies of one vacancy are recognised", () => {
     const key = (title: string) => vacancyKey({ title, company: "Accenture", location: "Bengaluru" });
     assert.equal(key("Full Stack Engineer - Product Copy 02"), key("Full Stack Engineer - Product"));
