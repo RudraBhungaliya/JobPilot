@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import applicationQueueService from "./application-queue.service.js";
 import queueService from "./queue.service.js";
 import queueWorker from "./queue.worker.js";
+import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
 import { getEnv } from "../../config/env.js";
 
 class QueueController {
@@ -44,7 +45,7 @@ class QueueController {
                 data: queueRecord,
             });
         } catch (err: any) {
-            res.status(500).json({ success: false, message: err.message });
+            res.status(err instanceof JobNotEligibleError ? err.statusCode : 500).json({ success: false, message: err.message });
         }
     }
 
@@ -200,6 +201,11 @@ class QueueController {
 
             const results: any[] = [];
             for (const job of jobs) {
+                const gate = await jobGate.evaluate(userId, { ...job, company: job.company.name });
+                if (!gate.eligible) {
+                    results.push({ jobId: job.id, title: job.title, company: job.company.name, status: "SKIPPED", error: gate.message });
+                    continue;
+                }
                 const application = await prisma.application.upsert({
                     where: { userId_jobId: { userId, jobId: job.id } },
                     update: {},

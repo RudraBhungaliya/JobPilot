@@ -1,6 +1,7 @@
 import { prisma } from "@jobpilot/database";
 import type { QueueStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "../application/application-state-machine.js";
+import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
 import logger from "../../core/logger/logger.js";
 
 export interface EnqueueApplicationInput {
@@ -17,6 +18,8 @@ export class ApplicationQueueService {
     /**
      * Enqueue an application to the database-backed queue table.
      * Prevents duplicate queue items idempotently.
+     * Throws JobNotEligibleError when the job is closed, not on a supported
+     * board or not a real match for the candidate.
      */
     async enqueue(input: EnqueueApplicationInput) {
         try {
@@ -30,11 +33,14 @@ export class ApplicationQueueService {
                     return existing;
                 }
 
+                await jobGate.assertQueueable(input.userId, input.applicationId);
                 // If failed or cancelled, re-activate queue entry
                 return await prisma.applicationQueue.update({
                     where: { id: existing.id },
                     data: {
                         status: "QUEUED",
+                        // It enters the queue again, so it counts towards today's limit.
+                        createdAt: new Date(),
                         availableAt: input.availableAt || new Date(),
                         lockedAt: null,
                         lockedBy: null,
@@ -43,6 +49,8 @@ export class ApplicationQueueService {
                     },
                 });
             }
+
+            await jobGate.assertQueueable(input.userId, input.applicationId);
 
             // First, because a worker can claim the record as soon as it exists
             try {
@@ -70,6 +78,7 @@ export class ApplicationQueueService {
 
             return queueRecord;
         } catch (err) {
+            if (err instanceof JobNotEligibleError) throw err;
             logger.debug({ err }, "ApplicationQueueService.enqueue error");
             return null;
         }

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import autoApplyService from "../modules/application/auto-apply.service.js";
 import applicationQueueService from "../modules/queue/application-queue.service.js";
@@ -12,6 +13,7 @@ import auditService from "../modules/audit/audit.service.js";
 import { prisma } from "@jobpilot/database";
 
 test("Auto-Apply Execution Module Suite", async (t) => {
+    openGate(t);
     // Global mocks for notifications & audits to prevent DB clutter during tests
     const origNotificationCreate = notificationService.create;
     const origAuditCreate = auditService.create;

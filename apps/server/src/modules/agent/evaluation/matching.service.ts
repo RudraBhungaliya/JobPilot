@@ -1,3 +1,5 @@
+import { classifySeniority, requiredYears } from "../../matching/job-suitability.js";
+
 export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "TypeScript", pattern: /\btypescript\b|\bts\b/i },
     { name: "JavaScript", pattern: /\bjavascript\b|(?<!\.|next |node |react |vue )\bjs\b/i },
@@ -179,6 +181,7 @@ class MatchingService {
         candidateYears: number | null | undefined,
         jobText: string = "",
         candidateRoleTitle?: string | null,
+        jobTitle?: string,
     ): {
         score: number;
         reason: string;
@@ -186,36 +189,19 @@ class MatchingService {
     } {
         const text = jobText.toLowerCase();
 
-        // 1. Detect explicit years of experience in job description (e.g. "3-5 years", "4+ years")
-        let expectedMin: number | null = null;
-        let expectedMax: number | null = null;
+        // 1. Years the posting asks for, for example "3-5 years" or "4+ years"
+        let expectedMin: number | null = requiredYears(jobText);
+        const range = expectedMin === null ? null : text.match(new RegExp(`\\b${expectedMin}\\s*(?:-|–|to)\\s*(\\d{1,2})\\+?\\s*(?:years?|yrs?)`));
+        let expectedMax: number | null = range ? parseInt(range[1]!, 10) : null;
 
-        const expMatch = text.match(/(\d+)\+?\s*(?:-|to)\s*(\d+)\s*(?:years?|yrs?)/i) ||
-            text.match(/(\d+)\+?\s*(?:years?|yrs?)(?:\s+of)?\s*(?:experience|exp)/i);
-
-        if (expMatch) {
-            expectedMin = parseInt(expMatch[1], 10);
-            if (expMatch[2]) {
-                expectedMax = parseInt(expMatch[2], 10);
-            }
-        }
-
-        // 2. Infer seniority from title if no explicit years
+        // 2. Otherwise the level in the title. Descriptions mention "senior" and
+        //    "lead" about other people, so they are used only without a title.
         if (expectedMin === null) {
-            if (/\b(?:intern|internship)\b/i.test(text)) {
-                expectedMin = 0;
-                expectedMax = 1;
-            } else if (/\b(?:junior|entry[\s-]level|associate|grad)\b/i.test(text)) {
-                expectedMin = 1;
-                expectedMax = 3;
-            } else if (/\b(?:lead|staff|principal|architect|director|head)\b/i.test(text)) {
-                expectedMin = 7;
-            } else if (/\b(?:senior|sr\.?)\b/i.test(text)) {
-                expectedMin = 5;
-            } else if (/\b(?:mid[\s-]level|intermediate)\b/i.test(text)) {
-                expectedMin = 3;
-                expectedMax = 5;
-            }
+            const seniority = classifySeniority(jobTitle ?? jobText);
+            expectedMin = seniority.minYears;
+            if (seniority.level === "intern") expectedMax = 1;
+            else if (seniority.level === "entry") expectedMax = 2;
+            else if (seniority.level === "mid") expectedMax = 5;
         }
 
         // 3. Evaluate match

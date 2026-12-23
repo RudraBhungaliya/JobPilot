@@ -106,6 +106,9 @@ class CandidateService {
       workMode: profile?.workMode,
       employmentType: profile?.employmentType,
 
+      targetRoles: profile?.targetRoles ?? [],
+      preferredLocations: profile?.preferredLocations ?? [],
+
       willingToRelocate: profile?.willingToRelocate,
       willingToTravel: profile?.willingToTravel,
       remoteOnly: profile?.remoteOnly,

@@ -3,6 +3,7 @@ import evaluationService from "../agent/evaluation/evaluation.service.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import resumeService from "../resume/resume.service.js";
 import logger from "../../core/logger/logger.js";
+import type { UnsuitableReason } from "./job-suitability.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import type {
   JobScorecard,
@@ -70,10 +71,13 @@ export class JobMatchingService {
       workMode?: string | null;
       url?: string;
       createdAt?: Date;
+      allLocations?: string | null;
+      publishedAt?: Date | string | null;
     },
     loopCriteria?: LoopCriteriaInput,
+    ignore: readonly UnsuitableReason[] = [],
   ): JobScorecard {
-    return evaluationService.evaluateCandidateForJob(candidateContext, job, loopCriteria);
+    return evaluationService.evaluateCandidateForJob(candidateContext, job, loopCriteria, ignore);
   }
 
   /**

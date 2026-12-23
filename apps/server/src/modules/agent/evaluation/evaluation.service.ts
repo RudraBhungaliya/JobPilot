@@ -13,6 +13,7 @@ import type {
     LoopCriteriaInput,
 } from "./evaluation.types.js";
 
+import { buildCandidateFit, canReach, findSkillGap, findUnsuitable, roleFitScore, type UnsuitableReason } from "../../matching/job-suitability.js";
 import type { CandidateContext } from "../candidate/candidate.types.js";
 
 class EvaluationService {
@@ -101,8 +102,11 @@ class EvaluationService {
             url?: string;
             salaryRange?: string | null;
             createdAt?: Date;
+            allLocations?: string | null;
+            publishedAt?: Date | string | null;
         },
         loopCriteria?: LoopCriteriaInput,
+        ignore: readonly UnsuitableReason[] = [],
     ): JobScorecard {
         const jobText = `${job.title} ${job.company} ${job.description || ""} ${job.location || ""}`.trim();
 
@@ -117,28 +121,18 @@ class EvaluationService {
                 }
             }
         }
-        if (candidateContext.resumeText) {
-            try {
-                const words = candidateContext.resumeText.split(/[\n,;•·|]+/);
-                for (const w of words) {
-                    const trimmed = w.trim();
-                    if (trimmed.length > 1 && trimmed.length < 35 && !candidateSkills.includes(trimmed)) {
-                        candidateSkills.push(trimmed);
-                    }
-                }
-            } catch {
-                // Ignore
-            }
-        }
-
         // 2. Skills Match (40% weight)
         const skillRes = matchingService.matchSkills(candidateSkills, jobText);
+        // One shared keyword in a posting that names one skill is weak evidence, not a perfect match.
+        const evidence = Math.min(1, (skillRes.matchedSkills.length + skillRes.missingSkills.length) / 4);
+        skillRes.score = Math.round(skillRes.score * evidence + 50 * (1 - evidence));
 
         // 3. Experience Match (20% weight)
         const expRes = matchingService.matchExperience(
             candidateContext.yearsOfExperience,
-            jobText,
+            job.description ?? "",
             candidateContext.currentTitle,
+            job.title,
         );
 
         // 4. Education Match (10% weight)
@@ -148,20 +142,25 @@ class EvaluationService {
         );
 
         // 5. Location Match (15% weight)
-        const locRes = matchingService.matchLocation(
-            candidateContext.city || candidateContext.country,
-            loopCriteria?.targetLocations || [],
-            loopCriteria?.remotePreference || candidateContext.workMode,
-            job.location,
-            job.workMode,
-        );
+        const fit = buildCandidateFit(candidateContext, loopCriteria?.targetJobTitles ?? []);
+        const locRes = canReach(fit, job)
+            ? matchingService.matchLocation(
+                candidateContext.city || candidateContext.country,
+                [...(loopCriteria?.targetLocations ?? []), ...(candidateContext.preferredLocations ?? [])],
+                loopCriteria?.remotePreference || candidateContext.workMode,
+                job.location,
+                job.workMode,
+            )
+            : { score: 20, reason: `Location (${job.location}) is not open to candidates in ${fit.country}` };
 
         // 6. Role / Title Match (15% weight)
-        const targetRoles = loopCriteria?.targetJobTitles && loopCriteria.targetJobTitles.length > 0
-            ? loopCriteria.targetJobTitles
-            : (candidateContext.currentTitle ? [candidateContext.currentTitle] : []);
-
-        const roleRes = matchingService.matchRole(targetRoles, job.title);
+        const roleScore = roleFitScore(fit, job.title);
+        const roleRes = {
+            score: roleScore,
+            reason: roleScore >= 90
+                ? `The role matches what you are looking for (${fit.targetTitles.join(", ")})`
+                : roleScore >= 50 ? "The role is related to what you are looking for" : "The role is in a different field",
+        };
 
         // 7. Calculate overall weighted score (0 - 100)
         const rawScore = (
@@ -174,16 +173,18 @@ class EvaluationService {
 
         let matchScore = Math.max(0, Math.min(100, Math.round(rawScore)));
 
-        // If candidate has a specific target engineering title and job is completely unrelated (e.g. Account Executive, Sales, Ads)
-        if (roleRes.score <= 35 && targetRoles.length > 0) {
-            matchScore = Math.min(45, matchScore);
-        }
+        // A job in another field, out of reach, or far above the candidate's level
+        // is not a match, however many keywords it shares with the resume.
+        const unsuitable = findUnsuitable(fit, job, ignore)
+            ?? (ignore.includes("skills") ? null : findSkillGap(fit, job.title, skillRes.matchedSkills.length, skillRes.missingSkills.length));
+        if (unsuitable) matchScore = Math.min(45, matchScore);
 
         // 8. Infer company tier
         const companyTier = (job as { companyTier?: JobScorecard["companyTier"] }).companyTier;
 
         // 9. Collect transparent reasons
         const reasons: string[] = [];
+        if (unsuitable) reasons.push(unsuitable.message);
         if (skillRes.reason) reasons.push(skillRes.reason);
         if (expRes.reason) reasons.push(expRes.reason);
         if (locRes.reason) reasons.push(locRes.reason);
@@ -202,6 +203,7 @@ class EvaluationService {
             locationScore: locRes.score,
             preferenceScore: roleRes.score,
             companyTier,
+            unsuitable: unsuitable ?? undefined,
             rank: 1, // Will be assigned during ranking
             reasons,
             breakdown: {

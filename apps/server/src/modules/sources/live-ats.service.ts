@@ -1,6 +1,6 @@
 import type { SourceJob, SourceSearchInput } from "./source.types.js";
 import { canonicalizeLocation, normalizeLocation } from "./indian-locations.js";
-import repository, { type StoredOpening } from "./job-opening.repository.js";
+import repository, { type OpeningSummary, type StoredOpening } from "./job-opening.repository.js";
 import jobOpeningSync from "./job-opening.sync.js";
 import { classifyLocation, locationAliases } from "./opening-location.js";
 import { matchesQuery, parseQuery } from "./opening-query.js";
@@ -8,6 +8,10 @@ import { matchesQuery, parseQuery } from "./opening-query.js";
 /** Employers that run their own career site instead of a hosted job board. */
 export const CAREER_SITE_SOURCES = ["microsoft", "amazon", "apple", "oracle", "eightfold", "smartrecruiters"];
 export const REMOTE_FEED_SOURCES = ["arbeitnow", "remoteok"];
+/** Read from the employer itself. Feeds republish other sites' adverts, which cannot be verified. */
+export const EMPLOYER_SOURCES = ["greenhouse", "ashby", "lever", "workday", "google", ...CAREER_SITE_SOURCES];
+/** Boards that auto-apply supports. */
+export const AUTO_APPLY_SOURCES = ["greenhouse", "ashby", "lever", "workday"];
 
 export function toSourceJob(opening: StoredOpening): SourceJob {
     return {
@@ -17,6 +21,7 @@ export function toSourceJob(opening: StoredOpening): SourceJob {
         url: opening.url,
         applyUrl: opening.applyUrl ?? undefined,
         location: opening.location,
+        allLocations: opening.allLocations,
         description: opening.description,
         source: opening.source,
         department: opening.department ?? undefined,
@@ -46,7 +51,9 @@ class LiveAtsService {
         return classifyLocation(location ?? "").isIndia || canonicalizeLocation(location ?? "") !== null;
     }
 
-    async searchSources(sources: string[] | undefined, input: SourceSearchInput, limit?: number): Promise<SourceJob[]> {
+    async searchSources(
+        sources: string[] | undefined, input: SourceSearchInput, limit?: number, accept?: (opening: OpeningSummary) => boolean,
+    ): Promise<SourceJob[]> {
         await jobOpeningSync.ensureOpenings(sources);
         const openings = await repository.search({
             keyword: input.keyword,
@@ -55,6 +62,7 @@ class LiveAtsService {
             indiaOnly: input.indiaOnly,
             sources,
             limit,
+            accept,
         });
         return openings.map(toSourceJob);
     }

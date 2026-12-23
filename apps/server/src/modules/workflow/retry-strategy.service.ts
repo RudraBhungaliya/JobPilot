@@ -13,6 +13,10 @@ export class RetryStrategyService {
     const msg = error instanceof Error ? error.message : String(error || "");
     const lower = msg.toLowerCase();
 
+    if (error instanceof Error && error.name === "JobNotEligibleError") {
+      return { classification: "PERMANENT", reason: msg };
+    }
+
     if (/404|not.?found|job.*closed|closed.*job|no.?longer.*(available|accepting)|position.*filled/i.test(lower)) {
       return { classification: "PERMANENT", reason: "Job closed or 404 not found" };
     }

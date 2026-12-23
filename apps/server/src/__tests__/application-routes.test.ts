@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import applicationController from "../modules/application/application.controller.js";
 import applicationService from "../modules/application/application.service.js";
@@ -56,7 +57,8 @@ test("Application routes (TR-22.1 & TR-22.2)", async (t) => {
     }
   });
 
-  await t.test("TR-22.2: discover-and-apply returns enqueuedCount > 0 on mocked sources", async () => {
+  await t.test("TR-22.2: discover-and-apply returns enqueuedCount > 0 on mocked sources", async (t) => {
+    openGate(t);
     const origSearch = sourceService.search;
     const origCreate = applicationService.createApplication;
     const origTransaction = (prisma as any).$transaction;
