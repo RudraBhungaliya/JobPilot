@@ -18,6 +18,7 @@ for (const cand of envCandidates) {
 import app from "./app.js";
 import queueWorker from "./modules/queue/queue.worker.js";
 import emailService from "./modules/notification/email.service.js";
+import jobOpeningSync from "./modules/sources/job-opening.sync.js";
 import shutdownService from "./modules/workflow/shutdown.service.js";
 
 const PORT = Number(process.env.PORT || 8000);
@@ -29,6 +30,7 @@ const server = app.listen(PORT, HOST, () => {
     console.log(`Server is running on port ${PORT} (http://127.0.0.1:${PORT})`);
     queueWorker.start();
     emailService.startOutboxWorker();
+    jobOpeningSync.start();
 });
 
 export default server;

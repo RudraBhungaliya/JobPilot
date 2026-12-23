@@ -227,6 +227,7 @@ export class LoopExecutionEngine {
         const isRemoteJob = (job.location || "").toLowerCase().includes("remote") ||
           (job.location || "").toLowerCase().includes("wfh");
 
+        const details = discoveredJobsMap.get((job.url || "").trim());
         const createdJob = await prisma.job.create({
           data: {
             title: job.title,
@@ -234,7 +235,8 @@ export class LoopExecutionEngine {
             url: job.url,
             atsProvider: job.source,
             description: job.description || null,
-            workMode: isRemoteJob ? "REMOTE" : "HYBRID",
+            workMode: isRemoteJob ? "REMOTE" : details?.workMode?.toUpperCase() ?? null,
+            salaryRange: details?.salaryText ?? null,
             status: "SAVED",
             tags: [
               loop.name,

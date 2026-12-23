@@ -127,11 +127,6 @@ const EnvSchema = z.object({
     .transform((v) => Number(v))
     .pipe(z.number().int().min(1).max(10)),
 
-  JSEARCH_USE_REMOTE_FALLBACK: z
-    .string()
-    .default("true")
-    .transform((v) => v === "true" || v === "1"),
-
   REQUIRE_SUBMISSION_APPROVAL: z
     .string()
     .default("true")
