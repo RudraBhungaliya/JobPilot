@@ -3,6 +3,7 @@ import logger from "../../core/logger/logger.js";
 import browserPool from "../browser/browser.manager.js";
 import queueWorker from "../queue/queue.worker.js";
 import emailService from "../notification/email.service.js";
+import jobOpeningSync from "../sources/job-opening.sync.js";
 import rateLimiterService from "./rate-limiter.service.js";
 
 export type ShutdownPhase = "idle" | "stopping-queue" | "draining-workers" | "closing-browsers" | "stopping-limiter" | "done";
@@ -37,6 +38,7 @@ export class ShutdownService {
         this.phase = "stopping-queue";
         queueWorker.stop();
         emailService.stopOutboxWorker();
+        await jobOpeningSync.stop();
         try {
           const { default: loopExecutionEngine } = await import("../loop/loop-execution.engine.js");
           loopExecutionEngine.stopScheduler();

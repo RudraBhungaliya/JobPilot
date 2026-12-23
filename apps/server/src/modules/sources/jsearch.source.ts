@@ -118,11 +118,8 @@ class JsearchSource implements JobSource {
                     source: "jsearch",
                 }));
 
-            return jobs;
+            return liveAtsService.filterJobs(jobs, options);
         } catch {
-            if (env.JSEARCH_USE_REMOTE_FALLBACK) {
-                return liveAtsService.searchGeneral(options, "jsearch");
-            }
             return [];
         }
     }

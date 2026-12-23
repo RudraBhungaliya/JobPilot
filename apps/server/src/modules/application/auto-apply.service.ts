@@ -184,16 +184,22 @@ export class AutoApplyService {
             if (existingJob) {
                 job = existingJob;
             } else {
+                // The stored opening holds the employer's own text, which the
+                // browser never sends, and which tailoring depends on.
+                const { default: openings } = await import("../sources/job-opening.repository.js");
+                const stored = await openings.findByUrl(jobUrl);
                 job = await prisma.job.create({
                     data: {
+                        description: stored?.description || undefined,
+                        workMode: stored?.workMode ?? undefined,
                         userId,
                         companyId: company.id,
                         title: input.discoveredJob.title,
                         location: input.discoveredJob.location || "Remote",
                         url: jobUrl,
                         status: "SAVED",
-                        atsProvider: input.discoveredJob.atsProvider || undefined,
-                        salaryRange: input.discoveredJob.salaryINR || undefined,
+                        atsProvider: stored?.source ?? (input.discoveredJob.atsProvider || undefined),
+                        salaryRange: stored?.salaryText ?? undefined,
                         tags: input.discoveredJob.tags || [],
                     },
                     include: { company: true },
