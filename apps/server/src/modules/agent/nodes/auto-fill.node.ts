@@ -11,6 +11,7 @@ import type { CandidateContext } from "../candidate/candidate.types.js";
 import auditService from "../../audit/audit.service.js";
 import notificationService from "../../notification/notification.service.js";
 import emailService from "../../notification/email.service.js";
+import { getWebUrl, resolveRecipient } from "../../notification/email-recipient.js";
 import applicationService from "../../application/application.service.js";
 import applicationRepository from "../../application/application.repository.js";
 import checkpointService from "../../../core/checkpoint/checkpoint.service.js";
@@ -86,9 +87,10 @@ export class AutoFillNode {
                 include: { profile: true },
             });
 
-            if (user?.profile?.email || user?.email) {
-                candidateEmail = user.profile?.email || user.email!;
-                candidateProfile.email = candidateEmail;
+            const recipient = resolveRecipient(user);
+            if (recipient) {
+                candidateEmail = recipient;
+                candidateProfile.email = recipient;
             }
             if (user?.profile?.firstName) {
                 candidateProfile.firstName = user.profile.firstName;
@@ -217,12 +219,13 @@ export class AutoFillNode {
 
                         // Dispatch human intervention email alert to authenticated user
                         if (candidateEmail) try {
-                            const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                            const frontendUrl = getWebUrl();
                             const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
                             const checkpointToken = generateCheckpointToken(application.id, state.userId);
                             const actionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${checkpointToken}`;
                             await emailService.sendHumanInterventionAlert({
                                 to: candidateEmail,
+                                userId: state.userId,
                                 candidateName,
                                 jobTitle: job.title,
                                 companyName: job.company,
@@ -353,12 +356,13 @@ export class AutoFillNode {
 
                         // Dispatch human intervention email alert to authenticated user
                         if (candidateEmail) try {
-                            const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                            const frontendUrl = getWebUrl();
                             const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
                             const checkpointToken = generateCheckpointToken(application.id, state.userId);
                             const actionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${checkpointToken}`;
                             await emailService.sendHumanInterventionAlert({
                                 to: candidateEmail,
+                                userId: state.userId,
                                 candidateName,
                                 jobTitle: job.title,
                                 companyName: job.company,
@@ -433,26 +437,6 @@ export class AutoFillNode {
                             message: `Your application for ${job.title} at ${job.company} was submitted successfully! Confirmation ID: ${confirmationId || "Verified"}`,
                             applicationId: application.id,
                         });
-
-                        // Dispatch submission confirmation email to authenticated user
-                        if (candidateEmail) try {
-                            const confCode = confirmationId || "VERIFIED-AGENTIC-AUTOFILL";
-                            await emailService.sendApplicationStatusAlert({
-                                to: candidateEmail,
-                                candidateName,
-                                jobTitle: job.title,
-                                companyName: job.company,
-                                status: "SUBMITTED",
-                                details: `Official Employer Confirmation Reference: ${confCode}`,
-                                confirmationCode: confCode,
-                                jobLocation: job.location,
-                                applicationId: application.id,
-                                resumeTitle: state.resume?.originalName || "Tailored ATS Resume (PDF)",
-                                appliedAt: new Date(),
-                            });
-                        } catch (emailErr: any) {
-                            logger.warn({ error: emailErr?.message }, "AutoFillNode: could not dispatch submission confirmation email");
-                        }
 
                         applications.push(submittedApp as unknown as AgentApplication);
                         latestApp = submittedApp as unknown as AgentApplication;

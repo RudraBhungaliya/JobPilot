@@ -4,6 +4,7 @@ import browserPool from "../browser/browser.manager.js";
 import domAtsDetector from "../browser/dom-adapter.detector.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
+import { getWebUrl, resolveRecipient } from "../notification/email-recipient.js";
 import applicationService from "./application.service.js";
 import resumeUploadTool from "../agent/tools/resume-upload.tool.js";
 import submissionVerificationTool from "../agent/tools/submission-verification.tool.js";
@@ -140,9 +141,9 @@ class ApplicationSubmitService {
                 // Dispatch email alert with magic link to checkpoint
                 try {
                     const { default: emailService } = await import("../notification/email.service.js");
-                    const candidateEmail = raw.profile?.email || raw.user?.email;
+                    const candidateEmail = resolveRecipient({ email: raw.user?.email, profile: raw.profile });
                     if (candidateEmail) {
-                        const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                        const frontendUrl = getWebUrl();
                         const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
                         const checkpointToken = generateCheckpointToken(applicationId, userId);
                         const actionUrl = `${frontendUrl}/checkpoint/${applicationId}?token=${checkpointToken}`;
@@ -156,6 +157,7 @@ class ApplicationSubmitService {
                         ];
                         await emailService.sendHumanInterventionAlert({
                             to: candidateEmail,
+                            userId,
                             candidateName: prof?.firstName ? `${prof.firstName} ${prof.lastName || ""}` : "Candidate",
                             jobTitle,
                             companyName,
@@ -567,9 +569,9 @@ class ApplicationSubmitService {
         // Trigger real email alert with direct link to checkpoint page
         try {
             const { default: emailService } = await import("../notification/email.service.js");
-            const candidateEmail = raw.profile?.email || raw.user?.email;
+            const candidateEmail = resolveRecipient({ email: raw.user?.email, profile: raw.profile });
             if (candidateEmail) {
-                const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                const frontendUrl = getWebUrl();
                 const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
                 const checkpointToken = generateCheckpointToken(applicationId, userId);
                 const actionUrl = `${frontendUrl}/checkpoint/${applicationId}?token=${checkpointToken}`;
@@ -583,6 +585,7 @@ class ApplicationSubmitService {
                 ];
                 await emailService.sendHumanInterventionAlert({
                     to: candidateEmail,
+                    userId,
                     candidateName: prof?.firstName ? `${prof.firstName} ${prof.lastName || ""}` : "Candidate",
                     jobTitle,
                     companyName,
@@ -675,9 +678,9 @@ class ApplicationSubmitService {
         // Trigger real email alert to candidate
         try {
             const { default: emailService } = await import("../notification/email.service.js");
-            const candidateEmail = raw.profile?.email || raw.user?.email;
+            const candidateEmail = resolveRecipient({ email: raw.user?.email, profile: raw.profile });
             if (candidateEmail) {
-                const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+                const frontendUrl = getWebUrl();
                 const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
                 const checkpointToken = generateCheckpointToken(applicationId, userId);
                 const actionUrl = `${frontendUrl}/checkpoint/${applicationId}?token=${checkpointToken}`;
@@ -692,6 +695,7 @@ class ApplicationSubmitService {
 
                 await emailService.sendHumanInterventionAlert({
                     to: candidateEmail,
+                    userId,
                     candidateName: raw.profile?.firstName ? `${raw.profile.firstName} ${raw.profile.lastName || ""}` : "Candidate",
                     jobTitle,
                     companyName,

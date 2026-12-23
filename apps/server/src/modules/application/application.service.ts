@@ -17,6 +17,7 @@ import type {
     UpdateApplicationDTO,
 } from "./application.validators.js";
 import { prisma } from "@jobpilot/database";
+import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 
 class ApplicationService {
     /**
@@ -236,6 +237,10 @@ class ApplicationService {
                 jobId: updated.jobId,
                 timestamp: new Date().toISOString(),
             });
+        }
+
+        if (data.status && isEmailedTransition(existing.status, data.status)) {
+            await sendApplicationStatusEmail(id, data.status, data.rejectionReason ?? data.failureReason);
         }
 
         // Refetch latest record with all relations

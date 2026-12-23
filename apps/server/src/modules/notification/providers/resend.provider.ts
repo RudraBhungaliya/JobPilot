@@ -28,7 +28,7 @@ export class ResendEmailProvider implements IEmailProvider {
     async send(
         options: SendEmailOptions,
     ): Promise<SendEmailResult> {
-        let from = options.from || this.defaultFrom || "JobPilot <onboarding@resend.dev>";
+        let from = options.from || process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || this.defaultFrom || "JobPilot <onboarding@resend.dev>";
         if (/@(gmail|yahoo|hotmail|outlook)\.com/i.test(from) || !from.trim()) {
             from = "JobPilot <onboarding@resend.dev>";
         }
@@ -120,7 +120,7 @@ export class ResendEmailProvider implements IEmailProvider {
                         );
 
                         if (retry.data?.id) {
-                            return { success: true, id: retry.data.id };
+                            return { success: true, id: retry.data.id, redirectedTo: targetSandbox };
                         }
 
                         if (retry.error) {
