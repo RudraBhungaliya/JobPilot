@@ -19,7 +19,8 @@ export class ShutdownService {
     this.signalListenersInstalled = true;
     const handler = (sig: string) => {
       logger.info(`ShutdownService: received ${sig}, initiating graceful shutdown`);
-      this.shutdown().catch((err) => {
+      // Open connections would otherwise keep the process, and its port, alive.
+      this.shutdown().then(() => process.exit(0)).catch((err) => {
         logger.error("ShutdownService: shutdown failed, forcing exit", { error: err instanceof Error ? err.message : String(err) });
         process.exit(1);
       });
