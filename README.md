@@ -48,6 +48,10 @@ Traditional job automation scripts rely on brittle web-scraping heuristics, subm
 
 - **Autonomous Job Discovery & Ingestion**:
   - Openings are collected in the background and stored in PostgreSQL (`JobOpening`), so search is fast and keeps working when an employer's site is down.
+  - Openings that an employer removes are closed. Ones that a board stops listing are checked one by one, and closed ones are deleted after 30 days.
+  - Candidates see only openings that fit their role, experience and location. The rest can still be shown.
+  - An application is queued only if the job is on Greenhouse, Lever, Ashby or Workday, scores at least `MIN_QUEUE_MATCH_SCORE`, is confirmed open by the employer's board, and the daily limit is not reached.
+  - Applications for closed or unsuitable jobs are archived every six hours, with the reason.
   - Sources: Google, Microsoft, Amazon, Apple and Netflix; employers on Workday, Oracle, Eightfold, SmartRecruiters, Greenhouse, Lever and Ashby; and remote job feeds. JSearch is optional. The list is in `modules/sources/job-boards.constants.ts`.
   - Search by role, skill, city, country, remote or anywhere, with synonyms such as SDE and software engineer.
 - **AI-Powered ATS Tailoring & Evaluation**:
@@ -434,7 +438,8 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 
 | Method | Endpoint | Purpose | Auth Required |
 |:---|:---|:---|:---:|
-| `GET` | `/api/v1/jobs/live` | Searches the stored openings by `keyword` and `location` | Optional |
+| `GET` | `/api/v1/jobs/live` | Searches the stored openings by `keyword` and `location`. Signed-in candidates see only jobs that fit their profile; `relevant=false` shows all | Optional |
+| `POST` | `/api/v1/applications/cleanup` | Archives applications whose job is closed or does not fit the profile | Yes |
 | `GET` | `/api/v1/jobs/sources` | Number of stored openings and the state of each source | Yes |
 | `GET` | `/api/v1/jobs/discover` | Discovers target roles based on keyword and location queries | No |
 | `GET` | `/api/v1/jobs` | Lists cached and ingested jobs | Yes |
@@ -614,6 +619,8 @@ Configure environment variables in `apps/server/.env` (and `apps/web/.env.local`
 | `OPENAI_MODEL` | Target OpenAI model | `gpt-4o-mini` | No |
 | `RESEND_API_KEY` | Resend API key for transactional emails | `re_...` | Optional |
 | `REQUIRE_SUBMISSION_APPROVAL` | Ask the candidate before every submission. With `false`, a running worker submits real applications without asking | `true` | No |
+| `MAX_DAILY_QUEUE` | New applications one candidate can queue per day, across all search loops | `10` | No |
+| `MIN_QUEUE_MATCH_SCORE` | Lowest match score (0-100) that may be queued | `70` | No |
 | `RESEND_FROM_EMAIL` | Verified sender address for Resend | `JobPilot <updates@your-domain.com>` | Optional |
 | `RESEND_SANDBOX_REDIRECT_EMAIL` | Developer email for sandbox redirection | `developer@example.com` | No |
 | `SMTP_HOST` | SMTP server hostname; used instead of Resend when host, user and password are set | `smtp.example.com` | Optional |

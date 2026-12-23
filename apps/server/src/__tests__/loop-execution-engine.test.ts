@@ -58,6 +58,24 @@ test("Loop Execution Engine Suite", async (suite) => {
         description: "Spam company job",
       },
       {
+        externalId: "job-unsuitable", // Not the kind of role the candidate does
+        title: "Account Executive",
+        company: "Salesy",
+        url: "https://boards.greenhouse.io/salesy/jobs/1",
+        location: "Bengaluru",
+        source: "greenhouse",
+        description: "Sell Node & React training",
+      },
+      {
+        externalId: "job-republished", // Feeds cannot be verified with the employer
+        title: "Full Stack Engineer",
+        company: "Feed Co",
+        url: "https://remoteok.com/jobs/1",
+        location: "Remote",
+        source: "remoteok",
+        description: "Node & React",
+      },
+      {
         externalId: "job-3",
         title: "Full Stack Engineer",
         company: "Stripe",
@@ -119,7 +137,7 @@ test("Loop Execution Engine Suite", async (suite) => {
       const result = await engine.executeLoop(loopId, userId);
 
       assert.equal(result.success, true);
-      assert.equal(result.discoveredCount, 2); // Acme Tech + Stripe (SpamCo excluded)
+      assert.equal(result.discoveredCount, 2); // Acme Tech + Stripe (SpamCo, the sales role and the feed excluded)
       assert.equal(result.newlyPersistedCount, 2);
       assert.equal(result.dispatchedCount, 0); // Must NOT dispatch auto-apply
 
@@ -176,7 +194,7 @@ test("Loop Execution Engine Suite", async (suite) => {
     const mockJobs = [
       {
         externalId: "job-existing",
-        title: "Senior Backend Engineer",
+        title: "Backend Engineer, Maps",
         company: "Uber",
         url: "https://uber.com/jobs/existing",
         location: "Bengaluru",
@@ -184,7 +202,7 @@ test("Loop Execution Engine Suite", async (suite) => {
       },
       {
         externalId: "job-new-1",
-        title: "Staff Backend Engineer",
+        title: "Backend Engineer, Payments",
         company: "Uber",
         url: "https://uber.com/jobs/new-1",
         location: "Bengaluru",
@@ -192,7 +210,7 @@ test("Loop Execution Engine Suite", async (suite) => {
       },
       {
         externalId: "job-new-2",
-        title: "Lead Backend Engineer",
+        title: "Backend Engineer, Delivery",
         company: "Uber",
         url: "https://uber.com/jobs/new-2",
         location: "Bengaluru",

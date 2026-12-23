@@ -4,6 +4,7 @@ import applyService from "../browser/apply.service.js";
 import browserPool from "../browser/browser.manager.js";
 import queueWorker from "../queue/queue.worker.js";
 import emailService from "../notification/email.service.js";
+import jobCleanup from "../matching/job-cleanup.service.js";
 import jobOpeningSync from "../sources/job-opening.sync.js";
 import rateLimiterService from "./rate-limiter.service.js";
 
@@ -40,6 +41,7 @@ export class ShutdownService {
         this.phase = "stopping-queue";
         queueWorker.stop();
         emailService.stopOutboxWorker();
+        jobCleanup.stop();
         await jobOpeningSync.stop();
         try {
           const { default: loopExecutionEngine } = await import("../loop/loop-execution.engine.js");

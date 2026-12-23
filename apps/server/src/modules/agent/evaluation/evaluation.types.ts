@@ -1,3 +1,5 @@
+import type { Unsuitable } from "../../matching/job-suitability.js";
+
 export interface JobEvaluation {
     jobId : string;
     score : number;
@@ -22,6 +24,8 @@ export interface JobScorecard {
     companyTier?: "S" | "A" | "B" | "C";
     rank: number;
     reasons: string[];
+    /** Why the candidate could not realistically get this job. */
+    unsuitable?: Unsuitable;
     breakdown: {
         skills: number;
         experience: number;
