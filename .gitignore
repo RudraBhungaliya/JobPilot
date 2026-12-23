@@ -12,3 +12,5 @@ coverage
 # Local store & cache
 .pnpm-store/
 scratch/
+# Uploaded resumes and other personal files
+apps/server/uploads/
