@@ -22,7 +22,7 @@ test("Only real, suitable jobs reach the queue", async (t) => {
     const emails: unknown[] = [];
 
     t.before(async () => {
-        t.mock.method(jobLiveness, "check", async (url: string) => board.get(url) ?? "open");
+        t.mock.method(jobLiveness, "check", async (url: string) => board.get(url) ?? (url.includes("careers.example.com") ? "unknown" : "open"));
         t.mock.method(emailService as any, "deliver", async (mail: unknown) => { emails.push(mail); return { success: true, id: "test" }; });
         const user = await prisma.user.create({
             data: {
@@ -46,10 +46,10 @@ test("Only real, suitable jobs reach the queue", async (t) => {
         await prisma.application.deleteMany({ where: { userId } });
     });
 
-    const create = async (job: { title?: string; url?: string; description?: string } = {}, status: ApplicationStatus = "SAVED", updatedAt?: Date) => {
+    const create = async (job: { title?: string; url?: string; description?: string; tags?: string[] } = {}, status: ApplicationStatus = "SAVED", updatedAt?: Date) => {
         const url = job.url ?? `https://boards.greenhouse.io/example/jobs/${Date.now()}${++count}`;
         const { id: jobId } = await prisma.job.create({
-            data: { userId, companyId, title: job.title ?? "Software Engineer", location: "Bengaluru, India", url, description: job.description ?? "Build services with TypeScript, Node.js, React and PostgreSQL." },
+            data: { userId, companyId, tags: job.tags ?? [], title: job.title ?? "Software Engineer", location: "Bengaluru, India", url, description: job.description ?? "Build services with TypeScript, Node.js, React and PostgreSQL." },
         });
         const { id } = await prisma.application.create({ data: { userId, jobId, resumeId, status, updatedAt } });
         return { id, url };
@@ -123,6 +123,15 @@ test("Only real, suitable jobs reach the queue", async (t) => {
         assert.equal(await status(submitted), "SUBMITTED", "Sent applications are never touched");
         assert.equal(await status(attempted), "FAILED", "It may have been sent");
         assert.equal(emails.length, 0);
+    });
+
+    await t.test("a loop's job without a real posting is removed, but one added by hand stays", async () => {
+        const url = "https://careers.example.com/jobs/sde-intern-bengaluru";
+        const invented = await create({ url, tags: ["Loop", "score:90"] });
+        const added = await create({ url: `${url}-2` });
+        await jobCleanup.cleanUser(userId);
+        assert.match((await read(invented.id)).failureReason!, /could not be verified/);
+        assert.equal((await read(added.id)).status, "SAVED");
     });
 
     await t.test("a queued job that closes leaves the queue, unless a worker holds it", async () => {

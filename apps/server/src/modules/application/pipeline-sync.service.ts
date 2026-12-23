@@ -38,6 +38,9 @@ export interface SkippedJob {
 /** Refused for the queue, but still a real job that suits the candidate. */
 const KEEP_WHEN_REFUSED = new Set<GateCode>(["UNTRUSTED_SOURCE", "LOW_MATCH", "DAILY_LIMIT", "NOT_VERIFIED"]);
 
+/** One run should not spend the whole day on a single employer. */
+const MAX_PER_COMPANY = 2;
+
 export interface SyncLoopResponse {
   success: boolean;
   loopId: string;
@@ -314,7 +317,15 @@ export class PipelineSyncService {
     // Scores saved with a job can be older than the profile, so they are worked out again.
     const candidate = await jobMatchingService.getRealCandidateContext(userId, loop.resumeId);
     const scores = new Map<string, number>();
+    // Jobs from earlier runs may be gone. Only those that an employer still lists are used.
+    const urls = jobs.map((job) => job.url);
+    const listed = await prisma.jobOpening.findMany({
+      where: { closedAt: null, OR: [{ url: { in: urls } }, { applyUrl: { in: urls } }] },
+      select: { url: true, applyUrl: true },
+    });
+    const listedUrls = new Set(listed.flatMap((opening) => [opening.url, opening.applyUrl]));
     const suitableJobs = jobs.filter((job) => {
+      if (!listedUrls.has(job.url)) return false;
       const scorecard = jobMatchingService.matchJob(candidate, { ...job, company: job.company.name }, { targetJobTitles: loop.targetJobTitles });
       scores.set(job.id, scorecard.matchScore);
       return !scorecard.unsuitable && scorecard.matchScore >= MIN_LISTED_SCORE;
@@ -329,10 +340,13 @@ export class PipelineSyncService {
     let newlyQueuedCount = 0;
     let savedCount = 0;
 
+    const queuedPerCompany = new Map<string, number>();
+
     // 4. Process each eligible job
     for (const job of sortedJobs) {
       // Determine if this job can be queued under remaining daily quota
-      const canQueueThisJob = shouldAutoQueue && remainingDailyQuota > 0;
+      const queuedHere = queuedPerCompany.get(job.company.name) ?? 0;
+      const canQueueThisJob = shouldAutoQueue && remainingDailyQuota > 0 && queuedHere < MAX_PER_COMPANY;
 
       try {
         const sync = (autoApply: boolean) => this.syncJobToApplication({
@@ -356,6 +370,7 @@ export class PipelineSyncService {
         if (result.created) newlyCreatedCount++;
         if (result.queued) {
           newlyQueuedCount++;
+          queuedPerCompany.set(job.company.name, queuedHere + 1);
           remainingDailyQuota--;
         } else if (result.status === "SAVED") {
           savedCount++;

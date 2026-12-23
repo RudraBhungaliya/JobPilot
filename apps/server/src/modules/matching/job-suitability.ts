@@ -21,7 +21,7 @@ const FAMILY_PATTERNS: Array<[RoleFamily, RegExp]> = [
     ["qa", /\b(qa|sdet|quality (assurance|engineer)|test(ing)? engineer|(engineer|developer)[\s,-]+(in )?test|automation tester)\b/i],
     ["hardware", /\b(firmware|embedded|asic|fpga|plc|adas|ecu|bsw|automotive)\b/i],
     // Before the business fields: "SDE Intern, Talent Acquisition" is an engineering role.
-    ["software", /\b(software (development )?(engineer|developer)|sde|swe|full[\s-]?stack (engineer|developer)|(front|back)[\s-]?end (engineer|developer))\b/i],
+    ["software", /\b(software (development )?(engineer(ing)?|developer|development)|sde|swe|full[\s-]?stack (engineer|developer)|(front|back)[\s-]?end (engineer|developer))\b/i],
     ["sales", /\b(account (executive|manager|management|director)|sales|business development|partnerships?|partner (manager|integrations?|operations)|go[\s-]to[\s-]market|gtm|customer success|pre-?sales|solutions? (engineer(ing)?|architect|consultant)|field engineer(ing)?|(deployment|engagement) manager|forward[\s-]deployed|professional services|fde)\b/i],
     ["operations", /\b(data operations|data (labell?ing|annotation)|annotat(or|ion)|device associate)\b/i],
     ["marketing", /\b(marketing|developer (relations|advocate|evangelist)|devrel|content|communications?|technical writer|social media|seo|brand(ing)?|copywriter)\b/i],
@@ -110,9 +110,14 @@ export interface CandidateFit {
 }
 
 /** Uses only what the candidate saved. Loop titles narrow the role, never the experience. */
+/** "Intern" or "Fresher" names a level and not a kind of work, so it says nothing about which jobs fit. */
+const LEVEL_WORDS = /\b(interns?|internships?|trainees?|freshers?|graduates?|new grads?|apprentices?|entry[\s-]level|junior|jr|associate|summer|winter|roles?|jobs?|\d+)\b/gi;
+const namesWork = (title: string): boolean => /\p{L}/u.test(title.replace(LEVEL_WORDS, ""));
+
 export function buildCandidateFit(candidate: CandidateContext, targetTitles: string[] = []): CandidateFit {
     const own = [...(candidate.targetRoles ?? []), candidate.currentTitle ?? ""].map((title) => title.trim()).filter(Boolean);
-    const titles = targetTitles.length > 0 ? targetTitles : own;
+    const wanted = targetTitles.filter(namesWork);
+    const titles = wanted.length > 0 ? wanted : own.filter(namesWork);
     const degrees = (candidate.educations ?? []).map((education) => education.degree ?? "").join(" ");
     return {
         families: new Set(titles.map(classifyRole).filter((family) => family !== "other")),

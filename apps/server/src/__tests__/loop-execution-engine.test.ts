@@ -15,6 +15,9 @@ const testCandidateContext = {
 };
 
 test("Loop Execution Engine Suite", async (suite) => {
+  const similar: any[] = [];
+  suite.mock.method(liveAtsService, "searchSources", async (_sources: unknown, _input: unknown, _limit: unknown, accept: any) => similar.filter(accept));
+
   await suite.test("Executes loop, filters excluded companies, and persists unique jobs", async () => {
     const engine = new LoopExecutionEngine();
     const userId = "test-user-loop-1";
@@ -168,6 +171,35 @@ test("Loop Execution Engine Suite", async (suite) => {
       (prisma as any).company.create = origCreateCompany;
       (prisma as any).application.create = origCreateApp;
       (prisma as any).queueJob.create = origCreateQueue;
+    }
+  });
+
+  await suite.test("Fills free places with similar jobs of the same kind", async (t) => {
+    similar.push(
+      { externalId: "s1", title: "Full Stack Developer", company: "Hevo", url: "https://jobs.lever.co/hevo/1", location: "Bengaluru, India", source: "lever", description: "Node & React" },
+      { externalId: "s2", title: "Talent Acquisition Partner", company: "Hevo", url: "https://jobs.lever.co/hevo/2", location: "Bengaluru, India", source: "lever", description: "Node & React" },
+    );
+    const loop = { id: "loop-similar", userId: "u", name: "Similar", targetJobTitles: ["Full Stack Engineer"], targetLocations: ["Bengaluru"], targetCountries: [], excludedCompanies: [], includedCompanies: [], dailyDiscoveryLimit: 5, dailyApplicationLimit: 10 };
+    const saved: string[] = [];
+    t.mock.method(liveAtsService, "searchAll", async () => []);
+    t.mock.method(jobMatchingService, "getRealCandidateContext", async () => testCandidateContext as any);
+    const originals = { find: prisma.jobSearchLoop.findFirst, update: prisma.jobSearchLoop.update, job: prisma.job.findFirst, create: prisma.job.create, company: prisma.company.findUnique };
+    (prisma.jobSearchLoop as any).findFirst = async () => loop;
+    (prisma.jobSearchLoop as any).update = async () => loop;
+    (prisma.job as any).findFirst = async () => null;
+    (prisma.job as any).create = async ({ data }: any) => { saved.push(data.title); return { id: "j", ...data }; };
+    (prisma.company as any).findUnique = async () => ({ id: "c", name: "Hevo" });
+    try {
+      const result = await new LoopExecutionEngine().executeLoop("loop-similar", "u");
+      assert.deepEqual(saved, ["Full Stack Developer"]);
+      assert.equal(result.discoveredCount, 1);
+    } finally {
+      similar.length = 0;
+      (prisma.jobSearchLoop as any).findFirst = originals.find;
+      (prisma.jobSearchLoop as any).update = originals.update;
+      (prisma.job as any).findFirst = originals.job;
+      (prisma.job as any).create = originals.create;
+      (prisma.company as any).findUnique = originals.company;
     }
   });
 
