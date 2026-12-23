@@ -1,5 +1,10 @@
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
+import { prisma } from "@jobpilot/database";
+
+import logger from "../../core/logger/logger.js";
+import { getWebUrl } from "./email-recipient.js";
+import { renderEmail } from "./email.templates.js";
 
 export interface HumanInterventionAlertInput {
     to: string;
@@ -13,389 +18,452 @@ export interface HumanInterventionAlertInput {
     jobLocation?: string;
     salaryDollar?: string;
     applicationId?: string;
+    userId?: string;
     alreadyFilledFields?: Array<{ label: string; value: string }>;
     remainingFields?: string[];
     idempotencyKey?: string;
 }
+
+export type StatusAlertStatus =
+    | "SUBMITTED"
+    | "APPLIED"
+    | "FAILED"
+    | "WAITING_FOR_USER"
+    | "INTERVIEW"
+    | "OFFER"
+    | "REJECTED";
 
 export interface ApplicationSummaryAlertInput {
     to: string;
     candidateName: string;
     jobTitle: string;
     companyName: string;
-    status: "SUBMITTED" | "FAILED" | "WAITING_FOR_USER" | "APPLIED";
+    status: StatusAlertStatus;
     details?: string;
     confirmationCode?: string;
     jobLocation?: string;
     applicationId?: string;
+    userId?: string;
     resumeTitle?: string;
     appliedAt?: Date | string;
     idempotencyKey?: string;
 }
 
+export interface UpdateEmailInput {
+    to: string;
+    candidateName: string;
+    title: string;
+    message: string;
+    userId?: string;
+    idempotencyKey?: string;
+    dedupeWindowMs?: number;
+}
+
+export interface EmailResult {
+    success: boolean;
+    deduplicated?: boolean;
+    /** The provider accepted the message for the intended recipient. */
+    delivered?: boolean;
+    /** Sending failed for now; the outbox worker will retry. */
+    queued?: boolean;
+    /** Set when a development sandbox sent the message to another inbox. */
+    redirectedTo?: string;
+    error?: string;
+}
+
+interface OutgoingEmail {
+    to: string;
+    subject: string;
+    text: string;
+    html?: string;
+    idempotencyKey?: string;
+    dedupeWindowMs?: number;
+    userId?: string;
+    applicationId?: string;
+}
+
+interface TransportResult {
+    ok: boolean;
+    id?: string;
+    redirectedTo?: string;
+    error?: string;
+    retryable?: boolean;
+}
+
+const MINUTE_MS = 60 * 1000;
+const RETRY_DELAYS_MS = [1, 5, 15, 60, 360].map((minutes) => minutes * MINUTE_MS);
+const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
+/** A claimed row is invisible to other workers for this long. */
+const LEASE_MS = 5 * MINUTE_MS;
+const FOREVER_MS = 10 * 365 * 24 * 60 * MINUTE_MS;
+
+/** Placeholder codes the pipeline uses when an employer shows no reference. */
+const SYNTHETIC_CONFIRMATION_CODES = new Set([
+    "API-OFFICIAL-CONFIRMED",
+    "VERIFIED-PORTAL-SUBMISSION",
+    "VERIFIED-AGENTIC-AUTOFILL",
+    "OFFICIAL-SUBMISSION-CONFIRMED",
+]);
+
+const PERMANENT_ERROR =
+    /not configured|testing email|only send|verify a domain|unverified|not verified|invalid|EMAIL_FROM|missing required|unauthorized|EAUTH/i;
+
 class EmailService {
     private transporter: Transporter | null = null;
     private recentIdempotencyKeys: Map<string, number> = new Map();
-    private static readonly DEDUP_TTL_MS = 30 * 60 * 1000;
+    private pendingClears: Set<Promise<unknown>> = new Set();
+    private retryTimer: NodeJS.Timeout | null = null;
+    private static readonly DEDUP_TTL_MS = 30 * MINUTE_MS;
     private static readonly MAX_DEDUP_KEYS = 2000;
 
-    constructor() {
-        this.initialize();
-    }
-
-    private initialize() {
-        const host = process.env.SMTP_HOST;
+    /** Created on first use, so it does not depend on when .env is loaded. */
+    private getTransporter(): Transporter | null {
+        if (this.transporter) return this.transporter;
+        const { SMTP_HOST: host, SMTP_USER: user, SMTP_PASS: pass } = process.env;
+        if (!host || !user || !pass) return null;
         const port = Number(process.env.SMTP_PORT) || 587;
-        const user = process.env.SMTP_USER;
-        const pass = process.env.SMTP_PASS;
-
-        if (host && user && pass) {
-            this.transporter = nodemailer.createTransport({
-                host,
-                port,
-                secure: port === 465,
-                auth: { user, pass },
-            });
-        }
+        this.transporter = nodemailer.createTransport({
+            host,
+            port,
+            secure: port === 465,
+            auth: { user, pass },
+            connectionTimeout: 10_000,
+            greetingTimeout: 10_000,
+            socketTimeout: 20_000,
+        });
+        return this.transporter;
     }
 
+    /** Which provider is active, and whether it can reach arbitrary recipients. */
+    getProviderStatus(): { provider: "smtp" | "resend" | "none"; canReachAnyRecipient: boolean; note?: string } {
+        if (this.getTransporter()) return { provider: "smtp", canReachAnyRecipient: true };
+        if (!process.env.RESEND_API_KEY?.startsWith("re_")) {
+            return {
+                provider: "none",
+                canReachAnyRecipient: false,
+                note: "Email is not configured. Set the SMTP_* variables, or RESEND_API_KEY with a verified domain.",
+            };
+        }
+        const from = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || "";
+        if (!from || /@(resend\.dev|gmail\.com|yahoo\.com|hotmail\.com|outlook\.com)/i.test(from)) {
+            return {
+                provider: "resend",
+                canReachAnyRecipient: false,
+                note: "Resend's shared test sender only delivers to the Resend account owner. Verify a domain and set RESEND_FROM_EMAIL, or configure SMTP.",
+            };
+        }
+        return { provider: "resend", canReachAnyRecipient: true };
+    }
+
+    /**
+     * Forget earlier checkpoint alerts so the next checkpoint sends a new one,
+     * and cancel alerts still waiting for retry, because they are now stale.
+     */
     public clearApplicationAlertHistory(applicationId: string): void {
         if (!applicationId) return;
+        const prefix = `hitl:${applicationId}`;
         for (const key of this.recentIdempotencyKeys.keys()) {
-            if (key.startsWith(`hitl:${applicationId}`)) {
-                this.recentIdempotencyKeys.delete(key);
-            }
+            if (key.startsWith(prefix)) this.recentIdempotencyKeys.delete(key);
         }
+        const clear = (async () => {
+            await prisma.emailDelivery.updateMany({
+                where: { dedupeKey: { startsWith: prefix }, status: "PENDING" },
+                data: { status: "CANCELLED", text: null, html: null },
+            });
+            await prisma.emailDelivery.updateMany({
+                where: { dedupeKey: { startsWith: prefix } },
+                data: { dedupeKey: null },
+            });
+        })().catch((err) => logger.warn("EmailService: could not clear alert history", { error: String(err) }));
+        this.pendingClears.add(clear);
+        void clear.finally(() => this.pendingClears.delete(clear));
     }
 
-    private isDuplicateIdempotencyKey(key: string): boolean {
-        const ts = this.recentIdempotencyKeys.get(key);
-        if (ts === undefined) return false;
-        if (Date.now() - ts < EmailService.DEDUP_TTL_MS) {
-            return true;
-        }
-        this.recentIdempotencyKeys.delete(key);
-        return false;
-    }
-
-    private recordIdempotencyKey(key: string): void {
+    private reserveKey(key: string, windowMs: number): boolean {
+        const reservedAt = this.recentIdempotencyKeys.get(key);
+        if (reservedAt !== undefined && Date.now() - reservedAt < windowMs) return false;
         this.recentIdempotencyKeys.set(key, Date.now());
         while (this.recentIdempotencyKeys.size > EmailService.MAX_DEDUP_KEYS) {
-            const oldestKey = this.recentIdempotencyKeys.keys().next().value;
-            if (oldestKey === undefined) break;
-            this.recentIdempotencyKeys.delete(oldestKey);
+            const oldest = this.recentIdempotencyKeys.keys().next().value;
+            if (oldest === undefined) break;
+            this.recentIdempotencyKeys.delete(oldest);
         }
+        return true;
     }
 
-    private async deliver(input: {
-        to: string;
-        subject: string;
-        text: string;
-        html?: string;
-        idempotencyKey?: string;
-    }): Promise<{ deduplicated: boolean }> {
-        if (input.idempotencyKey && this.isDuplicateIdempotencyKey(input.idempotencyKey)) {
-            return { deduplicated: true };
-        }
+    /**
+     * Record the message in the outbox, then try to send it straight away.
+     * Never throws: delivery problems must not affect the application pipeline.
+     */
+    private async deliver(input: OutgoingEmail): Promise<Omit<EmailResult, "success">> {
+        await Promise.all(this.pendingClears);
 
-        if (this.transporter) {
-            const from = process.env.EMAIL_FROM;
-            if (!from) throw new Error("Email delivery is unavailable: EMAIL_FROM is required when using SMTP.");
-            const result = await this.transporter.sendMail({
-                from,
-                to: input.to,
-                subject: input.subject,
-                text: input.text,
-                html: input.html,
-                ...(input.idempotencyKey ? { headers: { "Idempotency-Key": input.idempotencyKey } } : {}),
-            });
-            if (!(result.accepted || []).some((recipient) => String(recipient).toLowerCase() === input.to.toLowerCase())) {
-                throw new Error("SMTP provider did not confirm acceptance of the recipient.");
+        const key = input.idempotencyKey;
+        const windowMs = input.dedupeWindowMs ?? EmailService.DEDUP_TTL_MS;
+        const duplicate = { deduplicated: true, delivered: false, queued: false };
+        if (key && !this.reserveKey(key, windowMs)) return duplicate;
+
+        let deliveryId: string | null = null;
+        try {
+            if (key) {
+                const existing = await prisma.emailDelivery.findFirst({
+                    where: {
+                        dedupeKey: key,
+                        status: { in: ["PENDING", "SENT", "REDIRECTED"] },
+                        createdAt: { gte: new Date(Date.now() - windowMs) },
+                    },
+                    select: { id: true },
+                });
+                if (existing) return duplicate;
             }
-            if (input.idempotencyKey) this.recordIdempotencyKey(input.idempotencyKey);
-            return { deduplicated: false };
+            const row = await prisma.emailDelivery.create({
+                data: {
+                    userId: input.userId,
+                    applicationId: input.applicationId,
+                    recipient: input.to,
+                    subject: input.subject,
+                    text: input.text,
+                    html: input.html,
+                    dedupeKey: key,
+                    attempts: 1,
+                    nextAttemptAt: new Date(Date.now() + LEASE_MS),
+                },
+            });
+            deliveryId = row.id;
+        } catch (err) {
+            logger.warn("EmailService: outbox unavailable, sending without retry support", { error: String(err) });
         }
 
-        const { default: emailProvider } = await import("./providers/email.provider.js");
-        const result = await emailProvider.send(input);
-        if (!result.success) {
-            throw new Error(`Email delivery failed: ${result.error || "Email provider could not dispatch message."}`);
+        const result = await this.transport(input, deliveryId ?? key);
+        const queued = deliveryId ? await this.recordAttempt(deliveryId, 1, result) : false;
+        if (!result.ok && !queued && key) this.recentIdempotencyKeys.delete(key);
+
+        return {
+            deduplicated: false,
+            delivered: result.ok && !result.redirectedTo,
+            queued,
+            redirectedTo: result.redirectedTo,
+            error: result.error,
+        };
+    }
+
+    /** Persist an attempt's outcome. Returns true if it will be retried. */
+    private async recordAttempt(id: string, attempts: number, result: TransportResult): Promise<boolean> {
+        const willRetry = !result.ok && result.retryable !== false && attempts < MAX_ATTEMPTS;
+        if (!result.ok) {
+            logger.warn("EmailService: delivery attempt failed", { id, attempts, willRetry, error: result.error });
         }
-        if (input.idempotencyKey) this.recordIdempotencyKey(input.idempotencyKey);
-        return { deduplicated: false };
+        try {
+            await prisma.emailDelivery.updateMany({
+                where: { id, status: "PENDING" },
+                data: willRetry
+                    ? {
+                          lastError: result.error,
+                          nextAttemptAt: new Date(Date.now() + (RETRY_DELAYS_MS[attempts - 1] ?? LEASE_MS)),
+                      }
+                    : {
+                          status: !result.ok ? "FAILED" : result.redirectedTo ? "REDIRECTED" : "SENT",
+                          providerId: result.id,
+                          sentAt: result.ok ? new Date() : null,
+                          lastError: result.redirectedTo
+                              ? "Sent to the development sandbox inbox instead of the recipient."
+                              : result.error ?? null,
+                          text: null,
+                          html: null,
+                      },
+            });
+        } catch (err) {
+            logger.warn("EmailService: could not record delivery attempt", { id, error: String(err) });
+        }
+        return willRetry;
     }
 
-    async sendHumanInterventionAlert(input: HumanInterventionAlertInput): Promise<{ success: boolean; preview?: string; deduplicated?: boolean }> {
-        const subject = `🚨 Action Required: Complete Verification for ${input.companyName} (${input.jobTitle}) - Application Paused`;
+    private async transport(
+        input: Pick<OutgoingEmail, "to" | "subject" | "text" | "html">,
+        providerKey?: string,
+    ): Promise<TransportResult> {
+        try {
+            const transporter = this.getTransporter();
+            if (transporter) {
+                const configuredFrom = process.env.EMAIL_FROM;
+                // Resend's shared sender is not valid on another mail server.
+                const from =
+                    configuredFrom && !/@resend\.dev/i.test(configuredFrom)
+                        ? configuredFrom
+                        : `JobPilot <${process.env.SMTP_USER}>`;
+                const sent = await transporter.sendMail({
+                    from,
+                    to: input.to,
+                    subject: input.subject,
+                    text: input.text,
+                    html: input.html,
+                });
+                const accepted = (sent.accepted || []).some(
+                    (recipient) => String(recipient).toLowerCase() === input.to.toLowerCase(),
+                );
+                return accepted
+                    ? { ok: true, id: sent.messageId }
+                    : { ok: false, retryable: false, error: "The mail server rejected the recipient." };
+            }
 
-        const openingUrl = input.jobOpeningUrl || input.actionUrl;
-
-        const filledList = (input.alreadyFilledFields && input.alreadyFilledFields.length > 0)
-            ? input.alreadyFilledFields
-            : [
-                { label: "Candidate Name", value: input.candidateName || "Candidate" },
-                { label: "Contact Email", value: input.to },
-                { label: "Location Alignment", value: input.jobLocation || "Bengaluru, Karnataka, India" },
-                { label: "Tailored ATS Resume", value: "Verified & Attached (PDF)" },
-                { label: "Work & Education Profiles", value: "Synced & Pre-populated" },
-            ];
-
-        const remainingItems = (input.remainingFields && input.remainingFields.length > 0)
-            ? input.remainingFields
-            : [input.reason || "Additional employer screening questions or interactive verification checkpoint."];
-
-        const filledRowsHtml = filledList.map((f) => `
-            <div style="display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px;">
-                <span style="color: #94a3b8;">${f.label}:</span>
-                <span style="color: #34d399; font-weight: 600;">✓ ${f.value}</span>
-            </div>
-        `).join("");
-
-        const remainingRowsHtml = remainingItems.map((r) => `
-            <div style="padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px; color: #fbbf24; font-weight: 500;">
-                ⏳ ${r}
-            </div>
-        `).join("");
-
-        const html = `
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Human Intervention Required</title>
-</head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #080c14; color: #f3f4f6; margin: 0; padding: 24px;">
-    <div style="max-width: 640px; margin: 0 auto; background: #0f172a; border: 1px solid #1e293b; border-radius: 16px; padding: 32px; box-shadow: 0 20px 40px rgba(0,0,0,0.6);">
-        <!-- Top Badge & Header -->
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;">
-            <span style="display: inline-block; background: #ef4444; color: #ffffff; padding: 5px 14px; border-radius: 9999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">
-                🚨 Action Required • 50%+ Complete
-            </span>
-            <span style="color: #64748b; font-size: 12px; font-weight: 600;">JobPilot Autonomous Agent</span>
-        </div>
-
-        <h1 style="color: #ffffff; font-size: 22px; margin: 0 0 10px 0; font-weight: 700;">
-            Application Paused at Verification Checkpoint
-        </h1>
-        <p style="color: #94a3b8; font-size: 14px; line-height: 1.6; margin: 0 0 20px 0;">
-            Hi <strong>${input.candidateName || "Candidate"}</strong>,<br>
-            JobPilot has filled out the majority of your application for <strong>${input.jobTitle}</strong> at <strong>${input.companyName}</strong>. 
-            The employer portal presented a checkpoint requiring your action before final submission.
-        </p>
-
-        <!-- Official Job Opening Link Card -->
-        <div style="background: #1e293b; border: 1px solid #38bdf8; border-radius: 10px; padding: 14px 16px; margin-bottom: 20px;">
-            <div style="font-size: 11px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">
-                🔗 Official Employer Opening Page
-            </div>
-            <div style="font-size: 13px; color: #ffffff; font-weight: 600; margin-bottom: 6px;">
-                ${input.jobTitle} · ${input.companyName}
-            </div>
-            <a href="${openingUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; font-size: 12px; color: #38bdf8; text-decoration: underline; word-break: break-all;">
-                ${openingUrl}
-            </a>
-        </div>
-
-        <!-- Progress Meter -->
-        <div style="background: #1e293b; border-radius: 8px; padding: 12px 16px; margin-bottom: 24px; border: 1px solid #334155;">
-            <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; margin-bottom: 6px;">
-                <span style="color: #38bdf8;">Application Progress</span>
-                <span style="color: #34d399;">50% Done • Core Data Pre-Filled</span>
-            </div>
-            <div style="background: #0b1120; height: 8px; border-radius: 9999px; overflow: hidden;">
-                <div style="background: linear-gradient(90deg, #10b981 0%, #06b6d4 100%); width: 50%; height: 100%;"></div>
-            </div>
-        </div>
-
-        <!-- 2-Box Split: Already Filled vs Remaining To Fill -->
-        <div style="margin-bottom: 24px;">
-            <!-- Box 1: Pre-Filled -->
-            <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 12px; padding: 16px; margin-bottom: 16px;">
-                <div style="font-size: 13px; font-weight: 700; color: #34d399; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-                    <span>✓ Data Already Auto-Filled by JobPilot (Pre-filled & Saved)</span>
-                </div>
-                ${filledRowsHtml}
-            </div>
-
-            <!-- Box 2: Remaining -->
-            <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 12px; padding: 16px;">
-                <div style="font-size: 13px; font-weight: 700; color: #fbbf24; margin-bottom: 8px;">
-                    <span>⏳ Remaining For You to Complete (1-2 Min Action)</span>
-                </div>
-                ${remainingRowsHtml}
-                <div style="font-size: 11px; color: #94a3b8; margin-top: 8px;">
-                    Verification Type: <strong style="color: #f87171;">${input.verificationType || "Custom Questionnaire / Security Gate"}</strong>
-                </div>
-            </div>
-        </div>
-
-        <!-- Call to Action Button: Direct Checkpoint Resumption -->
-        <div style="text-align: center; margin: 28px 0 20px 0;">
-            <a href="${input.actionUrl}" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%); color: #ffffff; text-decoration: none; padding: 16px 36px; border-radius: 12px; font-weight: 800; font-size: 15px; box-shadow: 0 10px 25px rgba(79, 70, 229, 0.5); letter-spacing: 0.3px;">
-                👉 Continue Where Pipeline Left & Fill Details
-            </a>
-        </div>
-
-        <p style="color: #94a3b8; font-size: 13px; line-height: 1.6; text-align: center; margin: 0 0 24px 0;">
-            Clicking the button above redirects you directly to the paused application checkpoint where your pre-filled details are safely loaded. 
-            Once you provide the remaining information, <strong>your session will automatically resume execution and complete the submission workflow</strong>.
-        </p>
-
-        <!-- Footer -->
-        <div style="border-top: 1px solid #1e293b; padding-top: 20px; font-size: 11px; color: #475569; text-align: center;">
-            JobPilot Autonomous Career Agent • Real-Time Pipeline Engine<br>
-            Opening Page: <a href="${openingUrl}" style="color: #38bdf8;">${openingUrl}</a><br>
-            Resume Checkpoint: <a href="${input.actionUrl}" style="color: #6366f1;">${input.actionUrl}</a>
-        </div>
-    </div>
-</body>
-</html>
-`;
-
-        const text = `
-🚨 ACTION REQUIRED: JobPilot Auto-Apply Paused for ${input.companyName} (${input.jobTitle})
-Hi ${input.candidateName || "Candidate"},
-
-JobPilot has auto-filled 50%+ of your application for ${input.jobTitle} at ${input.companyName}.
-A human verification checkpoint or custom question requires your direct action.
-
-🔗 OFFICIAL JOB OPENING PAGE:
-${openingUrl}
-
-✓ PRE-FILLED BY JOBPILOT: Name, Email, Phone, Tailored ATS Resume, Location
-⏳ REMAINING TO COMPLETE: ${remainingItems.join(", ")}
-
-👉 CLICK TO CONTINUE WHERE PIPELINE LEFT OFF AND FILL REMAINING DETAILS:
-${input.actionUrl}
-
-After submitting your response, JobPilot will automatically resume execution and complete your application workflow.
-`;
-
-        const idempotencyKey =
-            input.idempotencyKey ??
-            (input.applicationId ? `hitl:${input.applicationId}` : undefined);
-
-        const delivery = await this.deliver({ to: input.to, subject, text, html, idempotencyKey });
-        return { success: true, deduplicated: delivery?.deduplicated ?? false };
+            const { default: emailProvider } = await import("./providers/email.provider.js");
+            const sent = await emailProvider.send({ ...input, idempotencyKey: providerKey });
+            if (sent.success) return { ok: true, id: sent.id, redirectedTo: sent.redirectedTo };
+            const error = sent.error || "The email provider rejected the message.";
+            return { ok: false, error, retryable: !PERMANENT_ERROR.test(error) };
+        } catch (err: any) {
+            const responseCode = Number(err?.responseCode) || 0;
+            const error = err?.message || String(err);
+            return {
+                ok: false,
+                error,
+                retryable: responseCode < 500 && err?.code !== "EAUTH",
+            };
+        }
     }
 
-    async sendApplicationStatusAlert(input: ApplicationSummaryAlertInput): Promise<{ success: boolean; deduplicated?: boolean }> {
-        const isSuccess = input.status === "SUBMITTED" || input.status === "APPLIED";
-        const subject = isSuccess
-            ? `✅ Application Submitted: ${input.jobTitle} at ${input.companyName}`
-            : `⚠️ Application Update: ${input.jobTitle} at ${input.companyName}`;
+    /** Send every message whose retry is due. Safe to run from several processes. */
+    async processOutbox(limit = 20): Promise<number> {
+        const due = await prisma.emailDelivery.findMany({
+            where: { status: "PENDING", nextAttemptAt: { lte: new Date() } },
+            orderBy: { nextAttemptAt: "asc" },
+            take: limit,
+        });
+        let sent = 0;
+        for (const row of due) {
+            const claimed = await prisma.emailDelivery.updateMany({
+                where: { id: row.id, status: "PENDING", attempts: row.attempts, nextAttemptAt: { lte: new Date() } },
+                data: { attempts: { increment: 1 }, nextAttemptAt: new Date(Date.now() + LEASE_MS) },
+            });
+            if (claimed.count === 0) continue;
+            const result = await this.transport(
+                { to: row.recipient, subject: row.subject, text: row.text ?? "", html: row.html ?? undefined },
+                row.id,
+            );
+            await this.recordAttempt(row.id, row.attempts + 1, result);
+            if (result.ok) sent++;
+        }
+        return sent;
+    }
 
-        const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-        const dashboardUrl = `${frontendUrl}/?tab=pipeline`;
-        const confirmationRef = input.confirmationCode || "OFFICIAL-SUBMISSION-CONFIRMED";
-        const appliedDate = input.appliedAt ? new Date(input.appliedAt) : new Date();
-        const timestampStr = appliedDate.toUTCString();
-        const resumeAttachedDesc = input.resumeTitle ? `✓ ${input.resumeTitle}` : "✓ Attached & Uploaded (PDF)";
+    startOutboxWorker(intervalMs = 30_000): void {
+        if (this.retryTimer) return;
+        const tick = async () => {
+            try {
+                await this.processOutbox();
+            } catch (err) {
+                logger.warn("EmailService: outbox run failed", { error: String(err) });
+            }
+            if (this.retryTimer) this.retryTimer = setTimeout(tick, intervalMs);
+        };
+        this.retryTimer = setTimeout(tick, 1000);
+    }
 
-        const html = isSuccess ? `
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Application Submitted</title>
-</head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #080c14; color: #f3f4f6; margin: 0; padding: 24px;">
-    <div style="max-width: 640px; margin: 0 auto; background: #0f172a; border: 1px solid #1e293b; border-radius: 16px; padding: 32px; box-shadow: 0 20px 40px rgba(0,0,0,0.6);">
-        <!-- Top Badge & Header -->
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;">
-            <span style="display: inline-block; background: #10b981; color: #ffffff; padding: 5px 14px; border-radius: 9999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">
-                ✅ APPLICATION SUBMITTED • 100% COMPLETE
-            </span>
-            <span style="color: #64748b; font-size: 12px; font-weight: 600;">JobPilot Autonomous Agent</span>
-        </div>
+    stopOutboxWorker(): void {
+        if (this.retryTimer) clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+    }
 
-        <h1 style="color: #ffffff; font-size: 22px; margin: 0 0 10px 0; font-weight: 700;">
-            Application Confirmed & Submitted!
-        </h1>
-        <p style="color: #94a3b8; font-size: 14px; line-height: 1.6; margin: 0 0 20px 0;">
-            Hi <strong>${input.candidateName || "Candidate"}</strong>,<br>
-            Your application for <strong>${input.jobTitle}</strong> at <strong>${input.companyName}</strong> has been successfully submitted and verified on the employer portal.
-        </p>
+    private toResult(outcome: Partial<EmailResult> | undefined): EmailResult {
+        const { deduplicated = false, delivered = false, queued = false, redirectedTo, error } = outcome ?? {};
+        return { success: !error || queued, deduplicated, delivered, queued, redirectedTo, error };
+    }
 
-        <!-- Official Confirmation Card -->
-        <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 12px; padding: 18px; margin-bottom: 20px;">
-            <div style="font-size: 11px; font-weight: 700; color: #34d399; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;">
-                🎯 Official Confirmation Code
-            </div>
-            <div style="font-size: 18px; color: #ffffff; font-weight: 800; letter-spacing: 0.5px; margin-bottom: 6px; font-family: ui-monospace, Menlo, Monaco, monospace;">
-                ${confirmationRef}
-            </div>
-            <div style="font-size: 12px; color: #94a3b8;">
-                Submitted at: <strong>${timestampStr}</strong> via JobPilot Autonomous Engine
-            </div>
-        </div>
+    async sendHumanInterventionAlert(input: HumanInterventionAlertInput): Promise<EmailResult> {
+        const remaining = input.remainingFields?.length ? input.remainingFields : [input.reason];
+        const rows = [
+            { label: "Position", value: input.jobTitle },
+            { label: "Company", value: input.companyName },
+            ...(input.jobLocation ? [{ label: "Location", value: input.jobLocation }] : []),
+            ...(input.verificationType ? [{ label: "What's needed", value: input.verificationType }] : []),
+        ];
+        const email = renderEmail({
+            subject: `Action required: ${input.jobTitle} at ${input.companyName}`,
+            heading: "Your application is paused and needs you",
+            greetingName: input.candidateName || "there",
+            paragraphs: [input.reason, "Your progress is saved. Open the checkpoint to finish, and JobPilot will continue from there."],
+            accent: "#d97706",
+            rows,
+            listTitle: "Still needed from you",
+            list: remaining.filter(Boolean),
+            action: { label: "Continue application", url: input.actionUrl },
+            links: input.jobOpeningUrl ? [{ label: "Job posting", url: input.jobOpeningUrl }] : [],
+        });
+        return this.toResult(
+            await this.deliver({
+                to: input.to,
+                ...email,
+                userId: input.userId,
+                applicationId: input.applicationId,
+                idempotencyKey:
+                    input.idempotencyKey ?? (input.applicationId ? `hitl:${input.applicationId}` : undefined),
+            }),
+        );
+    }
 
-        <!-- Details Table -->
-        <div style="background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 24px; border: 1px solid #334155;">
-            <div style="font-size: 12px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">
-                Application Summary
-            </div>
-            <div style="display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px;">
-                <span style="color: #94a3b8;">Company:</span>
-                <span style="color: #ffffff; font-weight: 600;">${input.companyName}</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px;">
-                <span style="color: #94a3b8;">Position:</span>
-                <span style="color: #ffffff; font-weight: 600;">${input.jobTitle}</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px;">
-                <span style="color: #94a3b8;">Status:</span>
-                <span style="color: #34d399; font-weight: 700;">SUBMITTED & VERIFIED ✓</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px;">
-                <span style="color: #94a3b8;">Tailored ATS Resume:</span>
-                <span style="color: #34d399; font-weight: 600;">${resumeAttachedDesc}</span>
-            </div>
-        </div>
+    async sendApplicationStatusAlert(input: ApplicationSummaryAlertInput): Promise<EmailResult> {
+        const submitted = input.status === "SUBMITTED" || input.status === "APPLIED";
+        const role = `${input.jobTitle} at ${input.companyName}`;
+        const copy = {
+            SUBMITTED: { subject: `Application submitted: ${role}`, heading: "Your application was submitted", body: `JobPilot submitted your application for ${role} and the employer's site confirmed it.`, accent: "#059669" },
+            FAILED: { subject: `Application not submitted: ${role}`, heading: "Your application could not be submitted", body: `JobPilot could not submit your application for ${role}. You can retry it from your dashboard or apply on the employer's site.`, accent: "#dc2626" },
+            WAITING_FOR_USER: { subject: `Action required: ${role}`, heading: "Your application needs you", body: `Your application for ${role} is paused until you respond.`, accent: "#d97706" },
+            INTERVIEW: { subject: `Interview stage: ${role}`, heading: "Your application moved to interview", body: `Your application for ${role} is now at the interview stage.`, accent: "#2563eb" },
+            OFFER: { subject: `Offer: ${role}`, heading: "You have an offer", body: `Your application for ${role} is now marked as an offer.`, accent: "#059669" },
+            REJECTED: { subject: `Application closed: ${role}`, heading: "This application was not successful", body: `Your application for ${role} is now marked as rejected.`, accent: "#6b7280" },
+        }[submitted ? "SUBMITTED" : (input.status as Exclude<StatusAlertStatus, "SUBMITTED" | "APPLIED">)];
 
-        <!-- Action Button -->
-        <div style="text-align: center; margin: 28px 0 20px 0;">
-            <a href="${dashboardUrl}" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%); color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 12px; font-weight: 800; font-size: 14px; box-shadow: 0 10px 25px rgba(16, 185, 129, 0.4); letter-spacing: 0.3px;">
-                📊 View Application in Dashboard
-            </a>
-        </div>
+        const code =
+            input.confirmationCode && !SYNTHETIC_CONFIRMATION_CODES.has(input.confirmationCode)
+                ? input.confirmationCode
+                : null;
+        const rows = [
+            { label: "Position", value: input.jobTitle },
+            { label: "Company", value: input.companyName },
+            ...(input.jobLocation ? [{ label: "Location", value: input.jobLocation }] : []),
+            ...(submitted && input.resumeTitle ? [{ label: "Resume", value: input.resumeTitle }] : []),
+            ...(submitted ? [{ label: "Submitted", value: new Date(input.appliedAt ?? Date.now()).toUTCString() }] : []),
+            ...(submitted ? [{ label: "Employer reference", value: code ?? "None provided" }] : []),
+        ];
+        const email = renderEmail({
+            subject: copy.subject,
+            heading: copy.heading,
+            greetingName: input.candidateName || "there",
+            paragraphs: [copy.body, ...(input.details && !submitted ? [`Details: ${input.details}`] : [])],
+            accent: copy.accent,
+            rows,
+            action: { label: "View in dashboard", url: `${getWebUrl()}/?tab=pipeline` },
+        });
+        return this.toResult(
+            await this.deliver({
+                to: input.to,
+                ...email,
+                userId: input.userId,
+                applicationId: input.applicationId,
+                idempotencyKey:
+                    input.idempotencyKey ??
+                    (input.applicationId
+                        ? `app-status:${input.applicationId}:${submitted ? "SUBMITTED" : input.status}`
+                        : undefined),
+                // An application is submitted once; other statuses can recur after a retry.
+                dedupeWindowMs: submitted ? FOREVER_MS : undefined,
+            }),
+        );
+    }
 
-        <!-- Footer -->
-        <div style="border-top: 1px solid #1e293b; padding-top: 20px; font-size: 11px; color: #475569; text-align: center;">
-            JobPilot Autonomous Career Agent • Real-Time Pipeline Engine<br>
-            Reference: ${confirmationRef}
-        </div>
-    </div>
-</body>
-</html>
-` : `
-<!DOCTYPE html>
-<html>
-<body style="font-family: sans-serif; background-color: #080c14; color: #f3f4f6; padding: 24px;">
-    <div style="max-width: 600px; margin: 0 auto; background: #0f172a; padding: 24px; border-radius: 12px; border: 1px solid #334155;">
-        <h2 style="color: #f59e0b;">Application Update: ${input.jobTitle} at ${input.companyName}</h2>
-        <p>Status: <strong>${input.status}</strong></p>
-        <p>${input.details || ""}</p>
-        <p><a href="${dashboardUrl}" style="color: #38bdf8;">View in Dashboard</a></p>
-    </div>
-</body>
-</html>
-`;
-
-        const text = isSuccess
-            ? `✅ Application Submitted: ${input.jobTitle} at ${input.companyName}\n\nHi ${input.candidateName},\n\nYour application has been successfully submitted and verified on the employer portal.\nConfirmation Reference: ${confirmationRef}\nResume: ${resumeAttachedDesc}\nSubmitted at: ${timestampStr}\nDetails: ${input.details || ""}\n\nTrack your application in the dashboard: ${dashboardUrl}`
-            : `Hi ${input.candidateName},\n\nYour application for ${input.jobTitle} at ${input.companyName} status is now: ${input.status}.\n${input.details || ""}`;
-
-        const idempotencyKey =
-            input.idempotencyKey ??
-            (input.applicationId
-                ? `app-status:${input.applicationId}:${isSuccess ? "SUBMITTED" : input.status}`
-                : undefined);
-
-        const delivery = await this.deliver({ to: input.to, subject, text, html, idempotencyKey });
-        return { success: true, deduplicated: delivery?.deduplicated ?? false };
+    /** General account update: agent runs, search loops and similar. */
+    async sendUpdate(input: UpdateEmailInput): Promise<EmailResult> {
+        const email = renderEmail({
+            subject: input.title,
+            heading: input.title,
+            greetingName: input.candidateName || "there",
+            paragraphs: [input.message],
+            accent: "#2563eb",
+            action: { label: "Open JobPilot", url: getWebUrl() },
+        });
+        return this.toResult(
+            await this.deliver({ to: input.to, ...email, userId: input.userId, idempotencyKey: input.idempotencyKey, dedupeWindowMs: input.dedupeWindowMs }),
+        );
     }
 }
 

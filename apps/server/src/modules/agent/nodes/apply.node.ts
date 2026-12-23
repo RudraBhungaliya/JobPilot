@@ -7,6 +7,7 @@ import atsService from "../../ats/ats.service.js";
 import auditService from "../../audit/audit.service.js";
 import notificationService from "../../notification/notification.service.js";
 import emailService from "../../notification/email.service.js";
+import { getWebUrl, resolveRecipient } from "../../notification/email-recipient.js";
 import { prisma } from "@jobpilot/database";
 import applicationService from "../../application/application.service.js";
 import checkpointService from "../../../core/checkpoint/checkpoint.service.js";
@@ -51,16 +52,14 @@ class ApplyNode {
     }
 
     // Retrieve user and candidate profile for contact/email
-    let candidateEmail = "applicant@jobpilot.ai";
+    let candidateEmail: string | null = null;
     let candidateName = "Candidate";
     try {
       const user = await prisma.user.findUnique({
         where: { id: state.userId },
         include: { profile: true },
       });
-      if (user?.profile?.email || user?.email) {
-        candidateEmail = user.profile?.email || user.email!;
-      }
+      candidateEmail = resolveRecipient(user);
       if (user?.profile?.firstName) {
         candidateName = `${user.profile.firstName} ${user.profile.lastName || ""}`.trim();
       }
@@ -154,12 +153,13 @@ class ApplyNode {
             });
 
             // DISPATCH EMAIL ALERT TO USER
-            const frontendUrl = process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+            const frontendUrl = getWebUrl();
             const { generateCheckpointToken } = await import("../../auth/auth.tokens.js");
             const token1 = generateCheckpointToken(application.id, state.userId);
             const interventionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${token1}`;
-            await emailService.sendHumanInterventionAlert({
+            if (candidateEmail) await emailService.sendHumanInterventionAlert({
               to: candidateEmail,
+              userId: state.userId,
               candidateName,
               jobTitle: job.title,
               companyName: job.company,
@@ -243,12 +243,13 @@ class ApplyNode {
             });
 
             // DISPATCH EMAIL ALERT TO USER
-            const frontendUrl2 = process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+            const frontendUrl2 = getWebUrl();
             const { generateCheckpointToken: genToken2 } = await import("../../auth/auth.tokens.js");
             const token2 = genToken2(application.id, state.userId);
             const interventionUrl2 = `${frontendUrl2}/checkpoint/${application.id}?token=${token2}`;
-            await emailService.sendHumanInterventionAlert({
+            if (candidateEmail) await emailService.sendHumanInterventionAlert({
               to: candidateEmail,
+              userId: state.userId,
               candidateName,
               jobTitle: job.title,
               companyName: job.company,
@@ -317,12 +318,13 @@ class ApplyNode {
             });
 
             // DISPATCH EMAIL ALERT TO USER
-            const frontendUrl3 = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+            const frontendUrl3 = process.env.WEB_URL || getWebUrl();
             const { generateCheckpointToken: genToken3 } = await import("../../auth/auth.tokens.js");
             const token3 = genToken3(application.id, state.userId);
             const interventionUrl3 = `${frontendUrl3}/checkpoint/${application.id}?token=${token3}`;
-            await emailService.sendHumanInterventionAlert({
+            if (candidateEmail) await emailService.sendHumanInterventionAlert({
               to: candidateEmail,
+              userId: state.userId,
               candidateName,
               jobTitle: job.title,
               companyName: job.company,
@@ -380,15 +382,6 @@ class ApplyNode {
               title: "Application Submitted Successfully",
               message: `Your application for ${job.title} at ${job.company} was submitted.`,
               applicationId: application.id,
-            });
-
-            await emailService.sendApplicationStatusAlert({
-              to: candidateEmail,
-              candidateName,
-              jobTitle: job.title,
-              companyName: job.company,
-              status: "SUBMITTED",
-              details: "Direct auto-pilot submission verified on employer ATS.",
             });
 
             applications.push(submittedApp);

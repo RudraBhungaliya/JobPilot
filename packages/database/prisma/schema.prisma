@@ -45,6 +45,7 @@ model User {
   auditLogs     AuditLog[]
   humanActions  HumanAction[]
   loops         JobSearchLoop[]
+  emailDeliveries EmailDelivery[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -627,6 +628,47 @@ model Notification {
   @@index([applicationId])
   @@index([agentRunId])
   @@index([createdAt])
+}
+
+enum EmailDeliveryStatus {
+  PENDING
+  SENT
+  REDIRECTED
+  FAILED
+  CANCELLED
+}
+
+/// Outbox for transactional email. Rows are written before sending so that a
+/// crash or provider outage is retried instead of silently losing the message.
+model EmailDelivery {
+  id String @id @default(cuid())
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  applicationId String?
+
+  recipient String
+  subject   String
+  /// Bodies can contain checkpoint links, so they are cleared once a row is final.
+  text      String?
+  html      String?
+
+  dedupeKey String?
+
+  status        EmailDeliveryStatus @default(PENDING)
+  attempts      Int                 @default(0)
+  nextAttemptAt DateTime            @default(now())
+  providerId    String?
+  lastError     String?
+  sentAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([dedupeKey])
+  @@index([userId, createdAt])
 }
 
 enum AuditAction {
