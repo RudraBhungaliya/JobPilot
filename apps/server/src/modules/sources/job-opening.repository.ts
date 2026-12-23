@@ -144,14 +144,19 @@ class JobOpeningRepository {
             ...(loose.length > 0
                 ? [Prisma.sql`(${Prisma.join(loose.map((group) => Prisma.sql`(${TITLE_VECTOR} @@ ${group.query})::int`), " + ")}) DESC`]
                 : []),
-            Prisma.sql`"isIndia" DESC, "publishedAt" DESC NULLS LAST, "id"`,
+            // Newest opening of every company first, then every second one, so one large employer cannot fill the page.
+            Prisma.sql`"isIndia" DESC, "companyRank", "publishedAt" DESC NULLS LAST, "id"`,
         ];
 
         return prisma.$queryRaw<StoredOpening[]>`
             SELECT "id", "source", "externalId", "title", "company", "department", "employmentType", "url", "applyUrl", "location",
                 "workMode", "isRemote", "isIndia", "description", "skills", "salaryText", "publishedAt", "lastSeenAt"
             FROM "JobOpening"
-            WHERE ${Prisma.join(where, " AND ")}
+            JOIN (
+                SELECT "id" AS "rankedId", row_number() OVER (PARTITION BY "company", "isIndia" ORDER BY "publishedAt" DESC NULLS LAST, "id") AS "companyRank"
+                FROM "JobOpening"
+                WHERE ${Prisma.join(where, " AND ")}
+            ) AS "ranked" ON "rankedId" = "id"
             ORDER BY ${Prisma.join(order, ", ")}
             LIMIT ${Math.min(Math.max(input.limit ?? 200, 1), 500)}`;
     }

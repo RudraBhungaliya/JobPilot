@@ -1,13 +1,13 @@
 export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "TypeScript", pattern: /\btypescript\b|\bts\b/i },
     { name: "JavaScript", pattern: /\bjavascript\b|\bjs\b/i },
-    { name: "React", pattern: /\breact(?:\.js|js)?\b/i },
-    { name: "Next.js", pattern: /\bnext(?:\.js|js)?\b/i },
+    { name: "React", pattern: /\breact(?:\.?js)?\b(?!\s+(?:to|quickly|well)\b)/i },
+    { name: "Next.js", pattern: /\bnext\.?js\b/i },
     { name: "Node.js", pattern: /\bnode(?:\.js|js)?\b/i },
     { name: "Python", pattern: /\bpython\b/i },
     { name: "Java", pattern: /\bjava\b(?!script)/i },
-    { name: "C++", pattern: /\bc\+\+\b/i },
-    { name: "C#", pattern: /\bc#\b|\bcsharp\b/i },
+    { name: "C++", pattern: /\bc\+\+/i },
+    { name: "C#", pattern: /\bc#|\bcsharp\b/i },
     { name: "Golang", pattern: /\bgolang\b|\bgo\s+(?:developer|engineer|backend)\b/i },
     { name: "Rust", pattern: /\brust\b/i },
     { name: "PostgreSQL", pattern: /\bpostgres(?:ql)?\b/i },
@@ -15,7 +15,7 @@ export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "MongoDB", pattern: /\bmongodb\b|\bmongo\b/i },
     { name: "Redis", pattern: /\bredis\b/i },
     { name: "GraphQL", pattern: /\bgraphql\b/i },
-    { name: "REST", pattern: /\brest(?:ful)?\b/i },
+    { name: "REST", pattern: /\brestful\b|\brest(?:\s+|-)?(?:apis?|services?|endpoints?|web)\b/i },
     { name: "Docker", pattern: /\bdocker\b/i },
     { name: "Kubernetes", pattern: /\bkubernetes\b|\bk8s\b/i },
     { name: "AWS", pattern: /\baws\b|amazon\s+web\s+services/i },
@@ -34,7 +34,7 @@ export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "FastAPI", pattern: /\bfastapi\b/i },
     { name: "Django", pattern: /\bdjango\b/i },
     { name: "Flask", pattern: /\bflask\b/i },
-    { name: "Spring Boot", pattern: /\bspring(?:\s+boot)?\b/i },
+    { name: "Spring Boot", pattern: /\bspring\s*(?:boot|framework|mvc|cloud|security|data)\b/i },
     { name: "Prisma", pattern: /\bprisma\b/i },
     { name: "Playwright", pattern: /\bplaywright\b/i },
     { name: "Cypress", pattern: /\bcypress\b/i },
@@ -420,4 +420,4 @@ class MatchingService {
     }
 }
 
-export default new MatchingService();
+export default new MatchingService();
