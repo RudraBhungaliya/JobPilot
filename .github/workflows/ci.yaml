@@ -15,6 +15,7 @@ jobs:
   audit-and-test:
     name: Build, Audit & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     services:
       postgres:

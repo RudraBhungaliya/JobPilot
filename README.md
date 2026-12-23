@@ -616,10 +616,10 @@ Configure environment variables in `apps/server/.env` (and `apps/web/.env.local`
 | `REQUIRE_SUBMISSION_APPROVAL` | Ask the candidate before every submission. With `false`, a running worker submits real applications without asking | `true` | No |
 | `RESEND_FROM_EMAIL` | Verified sender address for Resend | `JobPilot <updates@your-domain.com>` | Optional |
 | `RESEND_SANDBOX_REDIRECT_EMAIL` | Developer email for sandbox redirection | `developer@example.com` | No |
-| `SMTP_HOST` | Fallback SMTP server hostname | `smtp.example.com` | Optional |
-| `SMTP_PORT` | Fallback SMTP server port | `587` | Optional |
-| `SMTP_USER` | Fallback SMTP username | `user@example.com` | Optional |
-| `SMTP_PASS` | Fallback SMTP password | `password` | Optional |
+| `SMTP_HOST` | SMTP server hostname; used instead of Resend when host, user and password are set | `smtp.example.com` | Optional |
+| `SMTP_PORT` | SMTP server port | `587` | Optional |
+| `SMTP_USER` | SMTP username | `user@example.com` | Optional |
+| `SMTP_PASS` | SMTP password | `password` | Optional |
 | `WEB_URL` | Frontend URL for generating checkpoint links | `http://localhost:3000` | Yes |
 
 ### Email delivery
@@ -696,7 +696,7 @@ NODE_ENV=test JWT_SECRET=jobpilot-test-only-secret-not-for-production REQUIRE_SU
 
 - **Strict State Invariant Protection**: An application cannot transition to `SUBMITTED` or `APPLIED` without verified employer evidence. Jumps from non-submitting states are rejected.
 - **Ephemeral Checkpoint Scoping**: Human-in-the-Loop checkpoint tokens are signed with user and application claims, expiring after a configured time window to prevent unauthorized form submission.
-- **Sanitized Notification Sandbox**: In development environments, test emails are routed exclusively to `RESEND_SANDBOX_REDIRECT_EMAIL` with explicit subject tags. In production, redirection is prohibited, preventing credential or candidate data leakage.
+- **Sanitized Notification Sandbox**: In development, an email that Resend refuses to deliver to its recipient is sent to `RESEND_SANDBOX_REDIRECT_EMAIL` instead, with an explicit subject tag. In production, redirection is prohibited, preventing credential or candidate data leakage.
 - **Pessimistic Queue Row Locking**: Worker jobs are locked at the database row level with ownership timestamps (`lockedAt`, `lockedBy`), preventing concurrent double-execution across multiple server instances.
 - **Error Isolation**: Failure in non-critical components (such as real-time SSE broadcasts or confirmation emails) is caught and isolated, ensuring primary database state remains uncorrupted.
 

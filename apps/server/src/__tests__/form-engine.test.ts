@@ -111,6 +111,16 @@ test("Filling real forms in Chromium", async (t) => {
         });
     });
 
+    await t.test("fills a Lever location, whose label holds hidden messages", async () => {
+        await page.setContent(`<form><label><div>Current location</div><div><input name="location" oninput="r.innerHTML='<div>Pune, Maharashtra, India</div>'"><input type="hidden" name="selectedLocation">
+            <div><div id="r" class="dropdown-results" onclick="document.querySelector('[name=selectedLocation]').value='Pune'"></div><div style="display:none">No location found. Try entering a different location</div></div></div></label></form>`);
+        const fields = await formTool.detectFields(page);
+        assert.deepEqual(fields.map(({ label }) => label), ["Current location"]);
+        const [result] = await formTool.fillFields(page, fields, userId, resumeId);
+        assert.equal(result?.value, "Pune, Maharashtra, India");
+        assert.equal(await page.locator("[name=selectedLocation]").inputValue(), "Pune");
+    });
+
     await t.test("goes through several steps and continues with saved answers", async () => {
         const saved: ApplicationProgress[] = [];
         const onProgress = async (progress: ApplicationProgress) => void saved.push(progress);

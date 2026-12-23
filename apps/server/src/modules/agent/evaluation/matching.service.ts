@@ -1,8 +1,8 @@
 export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "TypeScript", pattern: /\btypescript\b|\bts\b/i },
-    { name: "JavaScript", pattern: /\bjavascript\b|\bjs\b/i },
+    { name: "JavaScript", pattern: /\bjavascript\b|(?<!\.|next |node |react |vue )\bjs\b/i },
     { name: "React", pattern: /\breact(?:\.?js)?\b(?!\s+(?:to|quickly|well)\b)/i },
-    { name: "Next.js", pattern: /\bnext\.?js\b/i },
+    { name: "Next.js", pattern: /\bnext[\s.]?js\b/i },
     { name: "Node.js", pattern: /\bnode(?:\.js|js)?\b/i },
     { name: "Python", pattern: /\bpython\b/i },
     { name: "Java", pattern: /\bjava\b(?!script)/i },
@@ -49,6 +49,18 @@ export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
 
 function escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** "NextJS" and "next.js" are the same skill. Other skills keep the candidate's spelling. */
+function canonicalSkill(skill: string): string {
+    const known = KNOWN_TECH_SKILLS.find(({ name, pattern }) =>
+        name.toLowerCase() === skill.toLowerCase() || skill.match(pattern)?.[0].length === skill.length);
+    return known?.name ?? skill;
+}
+
+/** Whether a skill without its own pattern is named in the text. "C" is not in "C++" or "C#". */
+function namesSkill(text: string, skill: string): boolean {
+    return new RegExp(`(?<![a-z0-9])${escapeRegex(skill)}(?![a-z0-9+#])`, "i").test(text);
 }
 
 class MatchingService {
@@ -101,36 +113,31 @@ class MatchingService {
             }
         }
 
-        // 2. Also check if any candidate skills appear verbatim in the job text
+        // 2. Skills outside that list count when the job text names them. Known
+        //    skills do not: "the rest of the team" is not a REST requirement.
+        const knownNames = new Set(KNOWN_TECH_SKILLS.map((skill) => skill.name));
+        const candidateNames = new Set<string>();
         for (const candSkill of normalizedCandidate) {
-            if (candSkill.length < 2) continue;
-            const reg = new RegExp(`\\b${escapeRegex(candSkill)}\\b`, "i");
-            if (reg.test(text) && !jobRequiredSkills.some((s) => s.toLowerCase() === candSkill.toLowerCase())) {
-                jobRequiredSkills.push(candSkill);
+            const name = canonicalSkill(candSkill);
+            candidateNames.add(name.toLowerCase());
+            if (!knownNames.has(name) && namesSkill(text, name) && !jobRequiredSkills.some((s) => s.toLowerCase() === name.toLowerCase())) {
+                jobRequiredSkills.push(name);
             }
         }
 
-        // 3. Find matched skills (intersection between candidate and job)
+        // 3. Matched skills, in the candidate's own spelling
+        const required = new Set(jobRequiredSkills.map((skill) => skill.toLowerCase()));
         const matchedSkills: string[] = [];
+        const counted = new Set<string>();
         for (const candSkill of normalizedCandidate) {
-            const lowerCand = candSkill.toLowerCase();
-            const foundInJob = jobRequiredSkills.some((j) => j.toLowerCase() === lowerCand) ||
-                new RegExp(`\\b${escapeRegex(candSkill)}\\b`, "i").test(text);
-
-            if (foundInJob && !matchedSkills.some((m) => m.toLowerCase() === lowerCand)) {
-                matchedSkills.push(candSkill);
-            }
+            const name = canonicalSkill(candSkill).toLowerCase();
+            if (!required.has(name) || counted.has(name)) continue;
+            counted.add(name);
+            matchedSkills.push(candSkill);
         }
 
-        // 4. Find missing skills (job required skills not present in candidate skills)
-        const missingSkills: string[] = [];
-        for (const reqSkill of jobRequiredSkills) {
-            const lowerReq = reqSkill.toLowerCase();
-            const hasSkill = normalizedCandidate.some((c) => c.toLowerCase() === lowerReq);
-            if (!hasSkill && !missingSkills.some((m) => m.toLowerCase() === lowerReq)) {
-                missingSkills.push(reqSkill);
-            }
-        }
+        // 4. Missing skills (required by the job, not listed by the candidate)
+        const missingSkills = jobRequiredSkills.filter((skill) => !candidateNames.has(skill.toLowerCase()));
 
         // 5. Calculate reliable skill score
         let score = 0;

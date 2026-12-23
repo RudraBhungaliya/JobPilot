@@ -8,6 +8,7 @@ import resumeExtractor from "../modules/resume/resume.extractor.js";
 import resumeTextExtractor from "../modules/resume/resume.text-extractor.js";
 import crawlerParserService from "../modules/crawler/parser.service.js";
 import pageFetcherService from "../modules/crawler/page-fetcher.service.js";
+import browserPool from "../modules/browser/browser.manager.js";
 import tailoringService from "../modules/ai/tailoring.service.js";
 import providerFactory from "../core/llm/provider.factory.js";
 import { prisma } from "@jobpilot/database";
@@ -54,6 +55,7 @@ test("Parsing & Module Integration Suite", async (t) => {
   const userId = `usr_parse_${ts}`;
 
   t.after(async () => {
+    await browserPool.closeAll();
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     await prisma.profileSkill.deleteMany({ where: { profile: { userId } } }).catch(() => {});
     await prisma.resume.deleteMany({ where: { userId } }).catch(() => {});

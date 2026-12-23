@@ -63,6 +63,14 @@ test("Google careers page is read", async () => {
     await assert.rejects(() => collectBoard(google, { fetcher: (async () => new Response("<html>")) as unknown as typeof fetch }), /no longer contains/);
 });
 
+test("A Lever posting without plain text keeps its description", async () => {
+    const definition: JobBoardDefinition = { key: "lever:x", provider: "lever", slug: "x", company: "X" };
+    const posting = { id: "1", text: "Engineer", hostedUrl: "https://jobs.lever.co/x/1", categories: { location: "Pune, India" }, descriptionPlain: "", description: "<p>Build services in Node.js</p>", lists: [], additionalPlain: "", additional: "<p>Hybrid</p>" };
+    const result = await collectBoard(definition, { fetcher: (async () => new Response(JSON.stringify([posting]))) as unknown as typeof fetch });
+    assert.match(result.openings[0]!.description, /Build services in Node\.js[\s\S]*Hybrid/);
+    assert.ok(result.openings[0]!.skills.includes("Node.js"));
+});
+
 test("Details are requested only for new jobs", async () => {
     const definition: JobBoardDefinition = { key: "smartrecruiters:x", provider: "smartrecruiters", slug: "x", company: "X" };
     const requested: string[] = [];
