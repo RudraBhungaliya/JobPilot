@@ -236,7 +236,7 @@ test("Loop Execution Engine Suite", async (suite) => {
     // First job exists; second and third do not
     (prisma as any).job.findFirst = async (args: any) => {
       if (args.where.url === "https://uber.com/jobs/existing") {
-        return { id: "existing-job-id", url: args.where.url };
+        return { id: "existing-job-id", url: args.where.url, tags: ["Another loop"] };
       }
       return null;
     };
@@ -244,6 +244,9 @@ test("Loop Execution Engine Suite", async (suite) => {
       persistedJobs.push(args.data);
       return { id: `db-job-${persistedJobs.length}`, ...args.data };
     };
+    const origUpdateJob = (prisma as any).job.update;
+    const linked: any[] = [];
+    (prisma as any).job.update = async (args: any) => { linked.push(args); return {}; };
     (prisma as any).company.findUnique = async () => ({ id: "uber-id", name: "Uber" });
 
     try {
@@ -255,7 +258,9 @@ test("Loop Execution Engine Suite", async (suite) => {
       assert.equal(result.newlyPersistedCount, 1);
       assert.equal(persistedJobs.length, 1);
       assert.equal(persistedJobs[0].url, "https://uber.com/jobs/new-1");
+      assert.deepEqual(linked, [{ where: { id: "existing-job-id" }, data: { tags: { push: "Backend Campaign" } } }]);
     } finally {
+      (prisma as any).job.update = origUpdateJob;
       liveAtsService.searchAll = origSearchAll;
       jobMatchingService.getRealCandidateContext = origCandidateContext;
       (prisma as any).jobSearchLoop.findFirst = origFindLoop;

@@ -62,13 +62,13 @@ export function JobSearchLoopsView({
     targetJobTitles: [] as string[],
     targetLocations: [] as string[],
     targetCountries: [] as string[],
-    remotePreference: "",
-    experienceLevel: "",
+    remotePreference: "HYBRID_OR_REMOTE",
+    experienceLevel: "ENTRY_MID",
     employmentTypes: [] as string[],
     minimumCompensation: undefined as number | undefined,
     targetTiers: [] as string[],
     autoApplyEnabled: false,
-    dailyApplicationLimit: 12,
+    dailyApplicationLimit: 10,
     dailyDiscoveryLimit: 50,
     priorityStrategy: "RELEVANCE",
     resumeId: activeResumes.find((r) => r.isDefault)?.id || activeResumes[0]?.id || "primary-candidate-cv",
@@ -76,6 +76,8 @@ export function JobSearchLoopsView({
     includedCompanies: [] as string[],
   });
 
+  const [wizardError, setWizardError] = useState<string | null>(null);
+  const [isLaunching, setIsLaunching] = useState(false);
   const [newTitleInput, setNewTitleInput] = useState("");
   const [newLocationInput, setNewLocationInput] = useState("");
 
@@ -98,37 +100,74 @@ export function JobSearchLoopsView({
     void fetchLoops();
   }, []);
 
+  /** Text typed into a field counts even when it was not added with Enter. */
+  const withPendingInput = () => {
+    const include = (list: string[], text: string) => (text.trim() && !list.includes(text.trim()) ? [...list, text.trim()] : list);
+    return {
+      ...formData,
+      name: formData.name.trim(),
+      targetJobTitles: include(formData.targetJobTitles, newTitleInput),
+      targetLocations: include(formData.targetLocations, newLocationInput),
+    };
+  };
+
+  const missingSearchInfo = (data: typeof formData): string | null => {
+    if (!data.name) return "Give the loop a name.";
+    if (data.targetJobTitles.length === 0) return "Add at least one target job title.";
+    return null;
+  };
+
+  const closeWizard = () => {
+    setIsCreating(false);
+    setWizardError(null);
+  };
+
+  const handleContinue = () => {
+    if (activeStep === 1) {
+      const data = withPendingInput();
+      setFormData(data);
+      setNewTitleInput("");
+      setNewLocationInput("");
+      const missing = missingSearchInfo(data);
+      setWizardError(missing);
+      if (missing) return;
+    }
+    setActiveStep((prev) => Math.min(5, prev + 1) as typeof activeStep);
+  };
+
+  /** Saves the loop and starts its first search. */
   const handleCreateLoop = async () => {
+    const data = withPendingInput();
+    const missing = missingSearchInfo(data);
+    if (missing) {
+      setActiveStep(1);
+      setWizardError(missing);
+      return;
+    }
+    setIsLaunching(true);
+    setWizardError(null);
     try {
-      if (!formData.name.trim() || formData.targetJobTitles.length === 0) {
-        setRunResultToast({ message: "Add a loop name and at least one target job title.", type: "error" });
-        return;
-      }
-      const targetResumeId = formData.resumeId || activeResumes[0]?.id || "primary-candidate-cv";
       const res = await fetch("/api/v1/loops", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...formData,
-          resumeId: targetResumeId,
-        }),
+        body: JSON.stringify({ ...data, resumeId: data.resumeId || activeResumes[0]?.id }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setIsCreating(false);
-        setActiveStep(1);
-        await fetchLoops();
-        setRunResultToast({
-          message: `Job search loop "${formData.name}" activated successfully!`,
-          type: "success",
-        });
-        setTimeout(() => setRunResultToast(null), 4000);
-      } else {
-        setRunResultToast({ message: data.message || "The loop could not be saved.", type: "error" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        setWizardError(json.message || "The loop could not be saved. Please try again.");
+        return;
       }
-    } catch (err) {
-      console.error("Failed to create loop", err);
-      setRunResultToast({ message: "The loop service is unavailable. Nothing was saved.", type: "error" });
+      closeWizard();
+      setActiveStep(1);
+      setFormData({ ...formData, name: "", targetJobTitles: [], targetLocations: [] });
+      setNewTitleInput("");
+      setNewLocationInput("");
+      await fetchLoops();
+      void handleRunLoop(json.data.id);
+    } catch {
+      setWizardError("The loop service is unavailable. Nothing was saved.");
+    } finally {
+      setIsLaunching(false);
     }
   };
 
@@ -158,7 +197,9 @@ export function JobSearchLoopsView({
       const data = await res.json();
       if (data.success) {
         setRunResultToast({
-          message: `Loop executed: Discovered ${data.discoveredCount} matching jobs · Dispatched ${data.dispatchedCount} applications to queue!`,
+          message: data.discoveredCount === 0
+            ? "The search finished, but no open job fits your profile right now. Try a broader title or more locations."
+            : `Found ${data.discoveredCount} jobs that fit your profile, ${data.newlyPersistedCount} of them new. ${data.dispatchedCount} added to the queue.`,
           type: "success",
         });
         await fetchLoops();
@@ -172,7 +213,7 @@ export function JobSearchLoopsView({
       setRunResultToast({ message: "Network error during loop run.", type: "error" });
     } finally {
       setRunningLoopId(null);
-      setTimeout(() => setRunResultToast(null), 5000);
+      setTimeout(() => setRunResultToast(null), 10_000);
     }
   };
 
@@ -285,7 +326,8 @@ export function JobSearchLoopsView({
                 </p>
               </div>
               <button
-                onClick={() => setIsCreating(false)}
+                onClick={closeWizard}
+                aria-label="Close"
                 className="rounded-full p-2 text-[#6E6E73] hover:bg-[#F5F5F7] hover:text-[#1D1D1F] transition cursor-pointer"
               >
                 ✕
@@ -314,12 +356,12 @@ export function JobSearchLoopsView({
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
-                    placeholder="e.g. Senior Backend Engineer - India MNCs"
+                    placeholder="e.g. SDE Intern - India"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Target Job Titles (Enter to add)</label>
+                  <label className="text-[#1D1D1F] block mb-1.5 font-medium">Target Job Titles * (press Enter to add another)</label>
                   <div className="flex gap-2 mb-2">
                     <input
                       type="text"
@@ -327,7 +369,7 @@ export function JobSearchLoopsView({
                       onChange={(e) => setNewTitleInput(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddTitle())}
                       className="flex-1 rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none text-xs transition"
-                      placeholder="e.g. Distributed Systems Engineer"
+                      placeholder="e.g. Software Engineer Intern"
                     />
                     <button
                       type="button"
@@ -407,7 +449,7 @@ export function JobSearchLoopsView({
                       onChange={(e) => setFormData({ ...formData, experienceLevel: e.target.value })}
                       className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                     >
-                      <option value="ENTRY_MID">Entry to Mid-Level (1-4 yrs)</option>
+                      <option value="ENTRY_MID">Intern to Mid-Level (0-4 yrs)</option>
                       <option value="SENIOR_STAFF">Senior to Staff (5-10 yrs)</option>
                       <option value="LEAD_PRINCIPAL">Lead to Principal (10+ yrs)</option>
                     </select>
@@ -561,7 +603,7 @@ export function JobSearchLoopsView({
                     <input
                       type="range"
                       min="3"
-                      max="25"
+                      max="10"
                       value={formData.dailyApplicationLimit}
                       onChange={(e) => setFormData({ ...formData, dailyApplicationLimit: Number(e.target.value) })}
                       className="w-full accent-[#0071E3]"
@@ -618,7 +660,7 @@ export function JobSearchLoopsView({
                     </div>
                     <div>
                       <span className="text-[#6E6E73] block font-mono">LOCATIONS</span>
-                      <span className="text-[#1D1D1F] font-medium">{formData.targetLocations.join(", ")}</span>
+                      <span className="text-[#1D1D1F] font-medium">{formData.targetLocations.join(", ") || "Any location"}</span>
                     </div>
                     <div>
                       <span className="text-[#6E6E73] block font-mono">ATTACHED CV</span>
@@ -638,7 +680,7 @@ export function JobSearchLoopsView({
                 <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 text-xs text-[#1D1D1F] flex items-center gap-2.5">
                   <AlertTriangle size={16} className="text-[#FF9500] shrink-0" />
                   <span>
-                    <strong>Backend verification required:</strong> Save this loop to PostgreSQL, then verify database and provider configuration before enabling it.
+                    {formData.autoApplyEnabled ? "Matching jobs are added to your application queue when you run this loop." : "Matching jobs are only saved. You choose which ones to apply to."}
                   </span>
                 </div>
               </div>
@@ -653,18 +695,25 @@ export function JobSearchLoopsView({
                 <div>
                   <h3 className="text-base font-semibold text-[#1D1D1F]">Activate Autonomous Loop</h3>
                   <p className="text-xs text-[#6E6E73] max-w-md mx-auto mt-1">
-                    Your loop will be saved to PostgreSQL and queued for continuous ATS ingestion and submission.
+                    The first search starts right away, then the loop runs once a day. It saves only open jobs that fit your profile.
                   </p>
                 </div>
               </div>
+            )}
+
+            {wizardError && (
+              <p role="alert" className="flex items-center gap-2 rounded-xl border border-[#D93025]/30 bg-[#D93025]/10 p-3 text-xs font-medium text-[#D93025]">
+                <AlertTriangle size={16} className="shrink-0" />
+                <span>{wizardError}</span>
+              </p>
             )}
 
             {/* Stepper Navigation Buttons */}
             <div className="flex items-center justify-between border-t border-[#E5E7EB] pt-4">
               <button
                 type="button"
-                onClick={() => setActiveStep((prev) => Math.max(1, prev - 1) as any)}
-                disabled={activeStep === 1}
+                onClick={() => { setWizardError(null); setActiveStep((prev) => Math.max(1, prev - 1) as typeof activeStep); }}
+                disabled={activeStep === 1 || isLaunching}
                 className="rounded-full bg-[#F5F5F7] px-5 py-2.5 text-xs font-semibold text-[#1D1D1F] hover:bg-[#E5E7EB] disabled:opacity-40 border border-[#E5E7EB] transition cursor-pointer"
               >
                 Back
@@ -673,7 +722,7 @@ export function JobSearchLoopsView({
               {activeStep < 5 ? (
                 <button
                   type="button"
-                  onClick={() => setActiveStep((prev) => Math.min(5, prev + 1) as any)}
+                  onClick={handleContinue}
                   className="rounded-full bg-[#0071E3] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
                 >
                   Continue
@@ -682,9 +731,10 @@ export function JobSearchLoopsView({
                 <button
                   type="button"
                   onClick={handleCreateLoop}
-                  className="rounded-full bg-[#0071E3] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
+                  disabled={isLaunching}
+                  className="disabled:opacity-50 rounded-full bg-[#0071E3] px-6 py-2.5 text-xs font-semibold text-white hover:bg-[#2997FF] transition cursor-pointer shadow-sm"
                 >
-                  Confirm & Launch Loop
+                  {isLaunching ? "Launching..." : "Confirm & Launch Loop"}
                 </button>
               )}
             </div>
@@ -776,9 +826,9 @@ export function JobSearchLoopsView({
                   </div>
                   <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
                     <span className="font-mono text-sm font-bold text-[#0071E3]">
-                      {loop.realtimeStats?.inProgressCount ?? 0}
+                      {loop.discoveredCount}
                     </span>
-                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">In Progress</span>
+                    <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">Found</span>
                   </div>
                   <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
                     <span className="font-mono text-sm font-bold text-[#C97700]">
