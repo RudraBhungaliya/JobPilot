@@ -5,9 +5,13 @@ import {
     createJobSchema,
     updateJobSchema,
 } from "./job.validators.js";
-import liveAtsService from "../sources/live-ats.service.js";
+import { getEnv } from "../../config/env.js";
+import type { CandidateContext } from "../agent/candidate/candidate.types.js";
+import jobMatchingService from "../matching/job-matching.service.js";
+import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, vacancyKey, type UnsuitableReason } from "../matching/job-suitability.js";
+import type { OpeningSummary } from "../sources/job-opening.repository.js";
+import liveAtsService, { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import jsearchSource from "../sources/jsearch.source.js";
-import type { SourceJob } from "../sources/source.types.js";
 import logger from "../../core/logger/logger.js";
 import crawlerService from "../crawler/crawler.service.js";
 import { crawlSchema } from "../crawler/crawler.validators.js";
@@ -17,6 +21,10 @@ class JobController {
     /**
      * Searches the stored openings. Without a location it returns the ones a
      * candidate in India can take; pass location=ALL to search everywhere.
+     *
+     * A signed-in candidate sees only jobs that fit their profile. Searching for
+     * a role or a place overrides that part of the profile, and relevant=false
+     * shows everything.
      */
     async liveJobs(req: Request, res: Response) {
         const text = (name: string) => (typeof req.query[name] === "string" ? (req.query[name] as string).trim() : "");
@@ -31,51 +39,78 @@ class JobController {
         };
 
         try {
-            const [stored, external] = await Promise.all([
-                liveAtsService.searchSources(undefined, input, 200),
-                keyword ? jsearchSource.search(input) : Promise.resolve([]),
-            ]);
-            const jobs = [...new Map([...external, ...stored].map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
-
-            let match: ((job: SourceJob) => { matchScore: number; matchedSkills: string[]; missingSkills: string[] }) | null = null;
+            let candidate: CandidateContext | null = null;
             let reason = "Sign in and complete your profile to see match scores.";
             if (req.user?.id) {
-                const { jobMatchingService } = await import("../matching/job-matching.service.js");
                 try {
-                    const candidate = await jobMatchingService.getRealCandidateContext(req.user.id);
-                    match = (job) => jobMatchingService.matchJob(candidate, { ...job, location: job.location ?? "" });
+                    candidate = await jobMatchingService.getRealCandidateContext(req.user.id);
                 } catch (error) {
                     reason = error instanceof Error ? error.message : reason;
                 }
             }
 
-            const data = jobs.map((job) => {
-                const result = match?.(job);
-                return {
-                    id: job.externalId,
-                    title: job.title,
-                    company: job.company,
-                    location: job.location,
-                    source: job.source,
-                    sourceUrl: job.url,
-                    applicationUrl: job.applyUrl ?? job.url,
-                    url: job.url,
-                    description: job.description,
-                    department: job.department ?? null,
-                    employmentType: job.employmentType ?? null,
-                    workMode: job.workMode ?? null,
-                    salaryRange: job.salaryText ?? null,
-                    publishedAt: job.publishedAt ?? null,
-                    tags: job.skills ?? [],
-                    matchScore: result?.matchScore ?? null,
-                    matchedSkills: result?.matchedSkills ?? [],
-                    missingSkills: result?.missingSkills ?? [],
-                    evaluationStatus: result ? "available" : "unavailable",
-                    evaluationReason: result ? undefined : reason,
-                };
-            });
+            const filtered = candidate !== null && req.query.relevant !== "false";
+            const fit = candidate ? buildCandidateFit(candidate) : null;
+            const ignore: UnsuitableReason[] = [...(keyword ? ["role", "skills"] as const : []), ...(requested ? ["location"] as const : [])];
+            let hiddenCount = 0;
+            const accept = filtered && fit
+                ? (opening: OpeningSummary) => {
+                    const suitable = findUnsuitable(fit, opening, ignore) === null;
+                    if (!suitable) hiddenCount++;
+                    return suitable;
+                }
+                : undefined;
 
-            return res.status(200).json({ success: true, count: data.length, data });
+            const [stored, external] = await Promise.all([
+                liveAtsService.searchSources(EMPLOYER_SOURCES, input, filtered ? 1_500 : 200, accept),
+                keyword && !filtered ? jsearchSource.search(input) : Promise.resolve([]),
+            ]);
+            const jobs = [...new Map([...external, ...stored].map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
+
+            let ranked = jobs.map((job) => ({
+                job,
+                match: candidate ? jobMatchingService.matchJob(candidate, { ...job, location: job.location ?? "" }, undefined, ignore) : null,
+            }));
+            if (filtered) {
+                const seen = new Set<string>();
+                ranked = ranked
+                    .filter(({ match }) => match && !match.unsuitable && (keyword || match.matchScore >= MIN_LISTED_SCORE))
+                    .sort((a, b) => b.match!.matchScore - a.match!.matchScore)
+                    .filter(({ job }) => {
+                        const key = vacancyKey(job);
+                        return seen.has(key) ? false : seen.add(key);
+                    });
+                hiddenCount += jobs.length - ranked.length;
+            }
+
+            const minimum = getEnv().MIN_QUEUE_MATCH_SCORE;
+            const data = ranked.slice(0, 200).map(({ job, match }) => ({
+                id: job.externalId,
+                title: job.title,
+                company: job.company,
+                location: job.location,
+                source: job.source,
+                sourceUrl: job.url,
+                applicationUrl: job.applyUrl ?? job.url,
+                url: job.url,
+                description: job.description,
+                department: job.department ?? null,
+                employmentType: job.employmentType ?? null,
+                workMode: job.workMode ?? null,
+                salaryRange: job.salaryText ?? null,
+                publishedAt: job.publishedAt ?? null,
+                tags: job.skills ?? [],
+                matchScore: match?.matchScore ?? null,
+                matchedSkills: match?.matchedSkills ?? [],
+                missingSkills: match?.missingSkills ?? [],
+                unsuitableReason: match?.unsuitable?.message ?? null,
+                // The queue checks this again, together with the employer's board.
+                autoApply: AUTO_APPLY_SOURCES.includes(job.source) && (match === null || (!match.unsuitable && match.matchScore >= minimum)),
+                evaluationStatus: match ? "available" : "unavailable",
+                evaluationReason: match ? undefined : reason,
+            }));
+
+            return res.status(200).json({ success: true, count: data.length, filtered, hiddenCount, data });
         } catch (error) {
             logger.error("Job search failed", { error: error instanceof Error ? error.message : String(error) });
             return res.status(503).json({ success: false, count: 0, data: [], message: "Job search is temporarily unavailable. Please try again." });

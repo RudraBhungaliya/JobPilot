@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import { startForms } from "./fixtures/application-forms.js";
 process.env.REQUIRE_SUBMISSION_APPROVAL = "false";
 
 test("Applications stop at a checkpoint and continue after the candidate acts", async (t) => {
+    openGate(t);
     const forms = await startForms();
     const resumePath = join(tmpdir(), `resume-${process.pid}.pdf`);
     const complete = formTool.completeApplication.bind(formTool);

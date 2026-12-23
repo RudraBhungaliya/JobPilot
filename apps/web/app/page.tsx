@@ -37,6 +37,8 @@ import { InterventionsHub } from "../components/interventions-hub";
 import { historyEntry } from "../lib/history-entry";
 import { EmailUpdates } from "../components/email-updates";
 import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
+import { Mascot } from "../components/mascot";
+import { TRACKER_LABELS, isInQueue, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
 
 export interface JobOpening {
   id: string;
@@ -58,6 +60,9 @@ export interface JobOpening {
   salaryMinLPA?: number;
   salaryMaxLPA?: number;
   experienceLevel: string;
+  /** False when the employer's board is not supported or the match is too low. */
+  autoApply?: boolean;
+  unsuitableReason?: string;
   tags: string[];
   description: string;
   matchScore?: number;
@@ -149,7 +154,7 @@ export interface ApplicationTrackerItem {
   id: string;
   title: string;
   company: string;
-  status: "QUEUED" | "RUNNING" | "NEEDS_INTERVENTION" | "WAITING_FOR_USER" | "RESUMED" | "SUBMITTED" | "FAILED";
+  status: TrackerStatus;
   time: string;
   atsProvider: string;
   salaryINR: string;
@@ -244,6 +249,8 @@ export default function Home() {
   const [visibleJobs, setVisibleJobs] = useState(40);
   const [jobsError, setJobsError] = useState<string | null>(null);
   const latestSearch = useRef(0);
+  const [showAllJobs, setShowAllJobs] = useState(false);
+  const [hiddenJobs, setHiddenJobs] = useState(0);
   const [openingTotal, setOpeningTotal] = useState<number | null>(null);
 
   // Jobs State (Live Real-Time ATS)
@@ -254,7 +261,10 @@ export default function Home() {
   // Applications Pipeline State
   const [applications, setApplications] = useState<ApplicationTrackerItem[]>([]);
   const [isApplying, setIsApplying] = useState(false);
-  const [pipelineFilter, setPipelineFilter] = useState<string>("ALL");
+  const [pipelineFilter, setPipelineFilter] = useState<string>("IN_QUEUE");
+  const [isCleaning, setIsCleaning] = useState(false);
+  const [applicationsLoaded, setApplicationsLoaded] = useState(false);
+  const [profileLoaded, setProfileLoaded] = useState(false);
 
   // Human-in-the-Loop Checkpoint Modal
   const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
@@ -269,6 +279,9 @@ export default function Home() {
     runningCount: number;
     submittedCount: number;
     savedCount: number;
+    appliedTodayCount: number;
+    maxDailyQueue: number;
+    minMatchScore: number;
     waitingUserCount: number;
     totalMatches: number;
     unreadNotificationsCount: number;
@@ -332,6 +345,8 @@ export default function Home() {
       description: raw.description || "",
       matchScore: typeof raw.matchScore === "number" ? raw.matchScore : undefined,
       matchedSkills: raw.matchedSkills ?? [],
+      autoApply: raw.autoApply !== false,
+      unsuitableReason: raw.unsuitableReason ?? undefined,
     };
   };
 
@@ -358,7 +373,7 @@ export default function Home() {
   };
 
   // Search the stored openings. Matching, synonyms and ranking happen on the server.
-  const fetchLiveJobs = async (keyword = searchQuery, location = locationQuery) => {
+  const fetchLiveJobs = async (keyword = searchQuery, location = locationQuery, showAll = showAllJobs) => {
     const request = ++latestSearch.current;
     setLoadingJobs(true);
     setVisibleJobs(40);
@@ -367,6 +382,7 @@ export default function Home() {
       const params = new URLSearchParams();
       if (keyword.trim()) params.set("keyword", keyword.trim());
       if (location.trim()) params.set("location", location.trim());
+      if (showAll) params.set("relevant", "false");
       const res = await fetch(`/api/v1/jobs/live?${params}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.message || "Job search is unavailable. Please try again.");
@@ -375,6 +391,7 @@ export default function Home() {
       const found: JobOpening[] = (json.data ?? []).map(formatRawJob);
       if (!keyword.trim()) found.sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
       setJobs(found);
+      setHiddenJobs(json.hiddenCount ?? 0);
     } catch (error) {
       if (request === latestSearch.current) setJobsError(error instanceof Error ? error.message : "Job search is unavailable.");
     } finally {
@@ -413,12 +430,7 @@ export default function Home() {
         const json = await res.json();
         const items = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : []);
         const mapped: ApplicationTrackerItem[] = items.map((item: any) => {
-          let mappedStatus: ApplicationTrackerItem["status"] = "QUEUED";
-          if (item.status === "WAITING_FOR_USER") mappedStatus = "NEEDS_INTERVENTION";
-          else if (item.status === "SUBMITTED" || item.status === "APPLIED" || item.status === "OFFER") mappedStatus = "SUBMITTED";
-          else if (item.status === "FAILED" || item.status === "REJECTED") mappedStatus = "FAILED";
-          else if (item.status === "RUNNING" || item.status === "SUBMITTING" || item.status === "TAILORING") mappedStatus = "RUNNING";
-          else mappedStatus = "QUEUED";
+          const mappedStatus = toTrackerStatus(item.status);
 
           const rawQuestions = item.questions || item.humanActions?.[0]?.questions || [];
           const mappedQuestions = Array.isArray(rawQuestions)
@@ -446,12 +458,17 @@ export default function Home() {
               ? (item.failureReason || "Human verification or security challenge required")
               : item.status === "SUBMITTED"
               ? "Verified confirmation on official employer portal"
+              : mappedStatus === "SAVED"
+              ? "Saved. Not in the queue."
+              : mappedStatus === "ARCHIVED" || mappedStatus === "FAILED"
+              ? (item.failureReason || "No reason was recorded")
               : `Application status: ${item.status}`,
             reason: item.failureReason,
             questions: mappedQuestions,
           };
         });
         setApplications(mapped);
+        setApplicationsLoaded(true);
       }
     } catch {
       // Fallback
@@ -504,6 +521,7 @@ export default function Home() {
       const res = await fetch("/api/v1/profile");
       if (res.ok) {
         const json = await res.json();
+        setProfileLoaded(true);
         if (json?.data) {
           const d = json.data;
           const firstEdu = Array.isArray(d.educations) && d.educations.length > 0 ? d.educations[0] : null;
@@ -764,18 +782,7 @@ export default function Home() {
               case "application.status_changed": {
                 const { applicationId, reason } = ev;
                 const nextStatus = ev.status || ev.toStatus || "QUEUED";
-                let mappedStatus: ApplicationTrackerItem["status"] = "QUEUED";
-                if (nextStatus === "WAITING_FOR_USER" || nextStatus === "VERIFICATION_PENDING" || nextStatus === "REVIEW_REQUIRED") {
-                  mappedStatus = "NEEDS_INTERVENTION";
-                } else if (nextStatus === "SUBMITTED" || nextStatus === "APPLIED" || nextStatus === "OFFER") {
-                  mappedStatus = "SUBMITTED";
-                } else if (nextStatus === "FAILED" || nextStatus === "REJECTED") {
-                  mappedStatus = "FAILED";
-                } else if (nextStatus === "RUNNING" || nextStatus === "SUBMITTING" || nextStatus === "TAILORING" || nextStatus === "RESUMED" || nextStatus === "READY_TO_SUBMIT") {
-                  mappedStatus = "RUNNING";
-                } else {
-                  mappedStatus = "QUEUED";
-                }
+                const mappedStatus = toTrackerStatus(nextStatus);
 
                 setApplications((prev) =>
                   prev.map((app) =>
@@ -932,14 +939,12 @@ export default function Home() {
     setProfile(updatedProfile);
 
     // Persist candidate profile and skills to PostgreSQL database
-    saveCandidateProfile(updatedProfile);
+    const saved = saveCandidateProfile(updatedProfile);
 
-    // Target query based on candidate's real title and top skills
-    const targetQuery = updatedProfile.currentTitle || (updatedProfile.skills.slice(0, 2).join(" "));
-    setSearchQuery(targetQuery);
-
-    // Immediately trigger live ATS search for the candidate's skillset
-    fetchLiveJobs(targetQuery);
+    // The server matches openings against the saved profile, so no keyword is needed.
+    const targetQuery = updatedProfile.currentTitle || updatedProfile.skills.slice(0, 2).join(" ");
+    setSearchQuery("");
+    void saved.then(() => fetchLiveJobs(""));
 
     showToast(
       `✨ Resume parsed (${sourceName})! Sourcing live openings tailored for ${updatedProfile.currentTitle || targetQuery}.`
@@ -1179,6 +1184,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       });
 
       const data = await res.json().catch(() => ({}));
+      if (res.status === 422) {
+        // The job is closed, does not fit, or today's limit is reached. Nothing was created.
+        setApplications((prev) => prev.filter((a) => a.id !== tempId));
+        if (data.code === "JOB_CLOSED") setJobs((prev) => prev.filter((item) => item.id !== job.id));
+        showToast(`Not queued: ${data.message}`);
+        return;
+      }
       if (!res.ok && !data.success) {
         throw new Error(data.message || "Failed to queue application");
       }
@@ -1233,12 +1245,40 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     }
   };
 
+  /** Asks every employer whether the job is still open, and archives what is closed or does not fit. */
+  const cleanUpApplications = async () => {
+    setIsCleaning(true);
+    try {
+      const res = await fetch("/api/v1/applications/cleanup", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.message || "The applications could not be checked. Please try again.");
+      const { closed, unsuitable, stalled } = json.data;
+      showToast(closed + unsuitable + stalled === 0
+        ? "Every job is still open and fits your profile."
+        : `Removed ${closed} closed, ${unsuitable} unsuitable and ${stalled} stalled.`);
+      await Promise.all([fetchBackendApplications(), fetchPipelineStats()]);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "The applications could not be checked. Please try again.");
+    } finally {
+      setIsCleaning(false);
+    }
+  };
+
+  const toggleAllJobs = () => {
+    setShowAllJobs(!showAllJobs);
+    fetchLiveJobs(searchQuery, locationQuery, !showAllJobs);
+  };
+
+  const countOf = (status: TrackerStatus) => applications.filter((app) => app.status === status).length;
+
+  const queueSize = applications.filter((app) => isInQueue(app.status)).length;
+
   const filteredJobs = jobs.filter((job) =>
     categoryFilter === "ALL" || (categoryFilter === "REMOTE" ? job.isRemote : job.category === categoryFilter));
 
   // Filtered applications for Pipeline tab
   const filteredApplications = applications.filter((app) => {
-    if (pipelineFilter === "ALL") return true;
+    if (pipelineFilter === "IN_QUEUE") return isInQueue(app.status);
     return app.status === pipelineFilter;
   });
 
@@ -1246,8 +1286,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] flex flex-row selection:bg-[#0071E3]/20 selection:text-[#0071E3] font-sans antialiased">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
-          <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[min(28rem,calc(100vw-2rem))] bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
+          {toastMessage.startsWith("Not queued")
+            ? <ShieldAlert className="w-4 h-4 text-[#FF9500] shrink-0" />
+            : <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />}
           <span className="font-medium">{toastMessage}</span>
         </div>
       )}
@@ -1347,9 +1389,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <span>Application Queue</span>
               </div>
               <div className="flex items-center gap-1.5">
-                {applications.length > 0 && (
+                {queueSize > 0 && (
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#1D1D1F] border border-[#E5E7EB] font-semibold">
-                    {applications.length}
+                    {queueSize}
                   </span>
                 )}
                 {applications.some((a) => a.status === "RUNNING") && (
@@ -1370,9 +1412,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <ShieldAlert className={`w-4 h-4 ${currentTab === "interventions" || currentTab === "reviews" ? "text-[#FF9500]" : "text-[#FF9500]/80"}`} />
                 <span>Interventions</span>
               </div>
-              {applications.filter((a) => a.status === "WAITING_FOR_USER" || a.status === "NEEDS_INTERVENTION").length > 0 && (
+              {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 0 && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 font-bold animate-pulse">
-                  {applications.filter((a) => a.status === "WAITING_FOR_USER" || a.status === "NEEDS_INTERVENTION").length} Action{applications.filter((a) => a.status === "WAITING_FOR_USER" || a.status === "NEEDS_INTERVENTION").length > 1 ? "s" : ""}
+                  {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Action{applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 1 ? "s" : ""}
                 </span>
               )}
             </button>
@@ -1558,7 +1600,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               title="Open Application Queue"
             >
               <Layers className="w-3.5 h-3.5 text-[#0071E3]" />
-              <span className="font-semibold">{applications.length} in Queue</span>
+              <span className="font-semibold">{queueSize} in Queue</span>
               {applications.some((a) => a.status === "RUNNING") && (
                 <span className="flex items-center gap-1 text-[10px] text-[#248A3D] font-bold">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] animate-pulse" />
@@ -1570,7 +1612,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         </header>
 
         {/* BODY CONTENT */}
-        <main className="flex-1 p-6 space-y-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-6 pb-28 space-y-6 max-w-7xl w-full mx-auto">
           {/* APPLICATION QUEUED BANNER */}
           {queuedJobAlert && (
             <div className="bg-white border border-[#34C759]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-[0_2px_8px_rgba(0,0,0,0.04)] animate-in fade-in duration-200">
@@ -1657,7 +1699,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           {currentTab === "dashboard" && (
             <div className="space-y-6">
               {/* INTERVENTIONS REQUIRED BANNER */}
-              {applications.some((a) => a.status === "WAITING_FOR_USER" || a.status === "NEEDS_INTERVENTION") && (
+              {applications.some((a) => a.status === "NEEDS_INTERVENTION") && (
                 <div className="rounded-2xl border border-[#FF9500]/30 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-full bg-[#FF9500]/10 text-[#C97700] border border-[#FF9500]/25 flex items-center justify-center shrink-0">
@@ -1667,7 +1709,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold text-[#1D1D1F]">Action Required: Applications Paused at Checkpoints</span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse">
-                          {applications.filter((a) => a.status === "WAITING_FOR_USER" || a.status === "NEEDS_INTERVENTION").length} Pending
+                          {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Pending
                         </span>
                       </div>
                       <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
@@ -1702,7 +1744,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <div className="bg-white p-5 rounded-2xl border border-[#E5E7EB] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-1">
                   <span className="text-[12px] text-[#6E6E73] font-medium block">In Pipeline (Active)</span>
                   <span className="text-3xl font-semibold text-[#FF9500] tracking-tight block font-mono">
-                    {applications.filter((a) => a.status === "RUNNING" || a.status === "QUEUED" || a.status === "NEEDS_INTERVENTION").length}
+                    {queueSize}
                   </span>
                 </div>
 
@@ -1962,12 +2004,15 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                                   <FileText className="w-3 h-3 text-[#0071E3]" />
                                   <span>Tailor</span>
                                 </button>
-                                <button
+                                {job.autoApply !== false ? (
+<button
                                   onClick={() => handleApply(job)}
                                   className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-3 py-1 rounded-full text-[11px] transition cursor-pointer shadow-none"
                                 >
                                   Auto-Apply
-                                </button>
+                                </button>) : (
+<a href={job.canonicalUrl || job.url} target="_blank" rel="noreferrer" title="Auto-apply is not available for this job" className="text-white font-semibold rounded-full bg-[#1D1D1F] hover:bg-[#424245] transition inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 text-[11px]"><span>Apply on site</span></a>
+)}
                               </div>
                             </td>
                           </tr>
@@ -1992,7 +2037,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <span>Job Openings</span>
                     </h2>
                     <p className="text-xs text-[#6E6E73] mt-0.5">
-                      Openings collected from employers&apos; own career sites. Without a location, results are for India and remote work open to India.
+                      {showAllJobs ? "Every opening collected from employers' own career sites, including ones that don't fit your profile." : "Open jobs from employers' own career sites that fit your profile. Without a location, results are for India and remote work open to India."}
                     </p>
                   </div>
 
@@ -2059,8 +2104,14 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     </button>
                   ))}
 
-                  <div className="ml-auto text-[11px] text-[#6E6E73] font-mono">
-                    Showing <strong className="text-[#1D1D1F]">{Math.min(visibleJobs, filteredJobs.length)}</strong> of the {filteredJobs.length} best matches
+                  <div className="ml-auto flex items-center gap-3 text-[11px] text-[#6E6E73]">
+                    <span>
+                      Showing <strong className="text-[#1D1D1F]">{Math.min(visibleJobs, filteredJobs.length)}</strong> of {filteredJobs.length}
+                      {!showAllJobs && hiddenJobs > 0 && `, ${hiddenJobs.toLocaleString()} unsuitable hidden`}
+                    </span>
+                    <button onClick={toggleAllJobs} disabled={loadingJobs} className="cursor-pointer font-semibold text-[#0066CC] hover:underline disabled:opacity-50">
+                      {showAllJobs ? "Show only jobs that fit" : "Show all"}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2084,7 +2135,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     <p className="text-sm font-semibold text-[#1D1D1F]">No openings match your current search criteria</p>
                     <p className="text-xs text-[#6E6E73] max-w-sm mx-auto">Try clearing your keyword filter or search across all verified openings.</p>
                     <button
-                      onClick={() => { setSearchQuery(""); setLocationQuery(""); setCategoryFilter("ALL"); fetchLiveJobs("", ""); }}
+                      onClick={() => { setSearchQuery(""); setLocationQuery(""); setCategoryFilter("ALL"); setShowAllJobs(false); fetchLiveJobs("", "", false); }}
                       className="text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white px-4 py-2 rounded-full transition cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -2138,6 +2189,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         <span className="text-[10px] font-mono uppercase text-[#6E6E73]">{job.atsProvider}</span>
                       </div>
 
+                      {job.unsuitableReason && <p className="text-xs text-[#A15C00]">{job.unsuitableReason}</p>}
+
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {job.tags.slice(0, 6).map((tag) => (
                           <span
@@ -2181,14 +2234,17 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         <span>Tailor Resume</span>
                       </button>
 
-                      <button
+                      {job.autoApply !== false ? (
+<button
                         onClick={() => handleApply(job)}
                         disabled={isApplying}
                         className="text-xs bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-4 py-2 rounded-full transition cursor-pointer flex items-center gap-1.5 shadow-none disabled:opacity-50"
                       >
                         <Zap className="w-3.5 h-3.5" />
                         <span>Auto-Apply</span>
-                      </button>
+                      </button>) : (
+<a href={job.canonicalUrl || job.url} target="_blank" rel="noreferrer" title="Auto-apply is not available for this job" className="text-white font-semibold rounded-full bg-[#1D1D1F] hover:bg-[#424245] transition inline-flex items-center gap-1.5 px-4 py-2 text-xs"><span>Apply on site</span><ExternalLink className="w-3.5 h-3.5" /></a>
+)}
                     </div>
                   </div>
                 ))
@@ -2220,8 +2276,17 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   <div className="flex items-center gap-2.5">
                     <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F5F7] border border-[#E5E7EB] text-[#1D1D1F] text-xs font-mono">
                       <Zap className="w-3.5 h-3.5 text-[#0071E3]" />
-                      <span>Rate Limit: 4s Pacing</span>
+                      <span>{pipelineStats ? `${pipelineStats.appliedTodayCount} of ${pipelineStats.maxDailyQueue} queued today` : "Loading limit"}</span>
                     </div>
+                    <button
+                      onClick={cleanUpApplications}
+                      disabled={isCleaning}
+                      title="Check every saved and queued job with its employer, and remove closed or unsuitable ones"
+                      className="text-xs text-[#1D1D1F] hover:bg-[#F5F5F7] flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-[#E5E7EB] cursor-pointer transition disabled:opacity-50"
+                    >
+                      {isCleaning ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6E6E73]" /> : <ShieldCheck className="w-3.5 h-3.5 text-[#6E6E73]" />}
+                      <span>{isCleaning ? "Checking jobs..." : "Remove closed jobs"}</span>
+                    </button>
                     <button
                       onClick={fetchBackendApplications}
                       className="text-xs text-[#1D1D1F] hover:bg-[#F5F5F7] flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-[#E5E7EB] cursor-pointer transition"
@@ -2236,11 +2301,14 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5E7EB] text-xs">
                   <span className="text-[#6E6E73] font-medium">Stage:</span>
                   {[
-                    { id: "ALL", label: `All In Queue (${applications.length})` },
-                    { id: "QUEUED", label: `Queued (${applications.filter((a) => a.status === "QUEUED").length})` },
-                    { id: "RUNNING", label: `Form Filling (${applications.filter((a) => a.status === "RUNNING").length})` },
-                    { id: "NEEDS_INTERVENTION", label: `Needs Review (${applications.filter((a) => a.status === "NEEDS_INTERVENTION").length})` },
-                    { id: "SUBMITTED", label: `Submitted (${applications.filter((a) => a.status === "SUBMITTED").length})` },
+                    { id: "IN_QUEUE", label: `In Queue (${queueSize})` },
+                    { id: "QUEUED", label: `Queued (${countOf("QUEUED")})` },
+                    { id: "RUNNING", label: `Form Filling (${countOf("RUNNING")})` },
+                    { id: "NEEDS_INTERVENTION", label: `Needs Review (${countOf("NEEDS_INTERVENTION")})` },
+                    { id: "SUBMITTED", label: `Submitted (${countOf("SUBMITTED")})` },
+                    { id: "SAVED", label: `Saved (${countOf("SAVED")})` },
+                    { id: "FAILED", label: `Failed (${countOf("FAILED")})` },
+                    { id: "ARCHIVED", label: `Removed (${countOf("ARCHIVED")})` },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -2267,7 +2335,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       </div>
                       <p className="text-sm font-semibold text-[#1D1D1F]">No applications in this queue stage</p>
                       <p className="text-xs text-[#6E6E73] max-w-sm mx-auto">
-                        Head over to Verified Jobs to browse prioritized Indian & Remote openings, then 1-click &quot;Auto-Apply&quot; to queue Playwright form filling!
+Only open jobs that fit your profile can be queued. Choose one in Job Openings and press &quot;Auto-Apply&quot;.
                       </p>
                       <button
                         onClick={() => setCurrentTab("jobs")}
@@ -2298,7 +2366,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                                 ? "bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB]"
                                 : "bg-[#F5F5F7] text-[#1D1D1F]"
                             }`}>
-                              {app.status === "RUNNING" ? "FORM-FILLING" : app.status}
+                              {TRACKER_LABELS[app.status]}
                             </span>
                           </div>
 
@@ -3342,7 +3410,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   <span>Tailor Resume</span>
                 </button>
 
-                <button
+                {selectedJobForDetails.autoApply !== false ? (
+<button
                   onClick={() => {
                     handleApply(selectedJobForDetails);
                     setSelectedJobForDetails(null);
@@ -3352,12 +3421,34 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 >
                   <Zap className="w-3.5 h-3.5" />
                   <span>Auto-Apply & Add to Queue</span>
-                </button>
+                </button>) : (
+<a href={selectedJobForDetails.canonicalUrl || selectedJobForDetails.url} target="_blank" rel="noreferrer" title="Auto-apply is not available for this job" className="text-white font-semibold rounded-full bg-[#1D1D1F] hover:bg-[#424245] transition inline-flex items-center gap-1.5 px-5 py-2.5 text-xs"><span>Apply on site</span><ExternalLink className="w-3.5 h-3.5" /></a>
+)}
               </div>
             </div>
           </div>
         </div>
       )}
+      <Mascot
+        ready={applicationsLoaded && profileLoaded}
+        facts={{
+          profileReady: Boolean(profile.currentTitle && profile.yearsOfExperience != null && profile.skills.length > 0),
+          hasResume: file !== null,
+          jobsShown: jobs.length,
+          jobsHidden: showAllJobs ? 0 : hiddenJobs,
+          loadingJobs,
+          queued: countOf("QUEUED") + countOf("RUNNING"),
+          saved: countOf("SAVED"),
+          needsReview: countOf("NEEDS_INTERVENTION"),
+          removed: countOf("ARCHIVED"),
+          queuedToday: pipelineStats?.appliedTodayCount ?? 0,
+          maxDailyQueue: pipelineStats?.maxDailyQueue ?? 10,
+          minMatchScore: pipelineStats?.minMatchScore ?? 70,
+        }}
+        onNavigate={setCurrentTab}
+        onCleanUp={() => { setCurrentTab("pipeline"); void cleanUpApplications(); }}
+      />
+
       {/* MODAL: PRE-APPLY CANDIDATE PROFILE SETUP */}
       <PreApplyProfileModal
         isOpen={preApplyModalOpen}

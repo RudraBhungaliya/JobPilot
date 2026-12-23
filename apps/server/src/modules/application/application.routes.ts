@@ -47,6 +47,8 @@ router.post(
     ),
 );
 
+router.post("/cleanup", applicationController.cleanup.bind(applicationController));
+
 router.post(
     "/sync",
     applicationController.syncJobs.bind(

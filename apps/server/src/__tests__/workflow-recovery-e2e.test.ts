@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
 import applicationQueueService from "../modules/queue/application-queue.service.js";
@@ -18,6 +19,7 @@ import {
 import { optionalAuthMiddleware } from "../modules/auth/auth.middleware.js";
 
 test("End-to-End Workflow Recovery, Discovery Persistence & HITL Continuity Suite", async (t) => {
+    openGate(t);
   const ts = Date.now();
   const userId = `usr_recovery_${ts}`;
   const email = `recovery_${ts}@example.com`;

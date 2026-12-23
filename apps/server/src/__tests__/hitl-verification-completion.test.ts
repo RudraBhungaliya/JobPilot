@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
 import ApplicationStateMachine from "../modules/application/application-state-machine.js";
@@ -14,6 +15,7 @@ import atsRateLimiter from "../modules/queue/ats-rate-limiter.js";
 import formTool from "../modules/agent/tools/form.tool.js";
 
 test("HITL & Verification Completion Flow Suite", async (t) => {
+    openGate(t);
     const origAuditCreate = auditService.create;
     const origNotifCreate = notificationService.create;
     const origPrismaAudit = (prisma as any).auditLog.create;

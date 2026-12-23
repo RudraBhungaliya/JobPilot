@@ -2,7 +2,8 @@ import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
-import locationPolicyService from "../sources/location-policy.service.js";
+import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
+import jobLiveness from "../sources/job-liveness.service.js";
 import atsRateLimiter from "../queue/ats-rate-limiter.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
@@ -229,11 +230,9 @@ export class AutoApplyService {
             throw new Error("Job does not have a valid application or official careers URL.");
         }
 
-        // 7. Verify job location satisfies user's configured geography
-        const locEvaluation = locationPolicyService.evaluateLocation(job.location, job.title);
-        if (!locEvaluation.isIndiaCompatible) {
-            console.log(`[AutoApplyService] Candidate-initiated auto-apply for international/remote location "${job.location}" proceeding.`);
-        }
+        // 7. Checked before an application exists, so a refused job leaves nothing in the pipeline
+        const gate = await jobGate.evaluate(userId, { ...job, company: job.company.name });
+        if (!gate.eligible) throw new JobNotEligibleError(gate.message, gate.code);
 
         // 8. Create or find Application record
         const existingApp = await prisma.application.findUnique({
@@ -438,6 +437,12 @@ export class AutoApplyService {
                 }
             }
 
+            // Days can pass between queueing and this moment.
+            const { boardKey } = await jobGate.findOpening({ url: jobUrl, company: companyName });
+            if (await jobLiveness.check(jobUrl, boardKey) === "closed") {
+                return await this.failClosed(queueJobId, fullApp, "This job opening is no longer available.");
+            }
+
             // 3. Candidate profile & resume validation (Missing Fields HITL)
             let profile = fullApp.user?.profile;
             if (!profile && fullApp.profileId) {
@@ -634,15 +639,7 @@ export class AutoApplyService {
 
             const reason = result.failureReason || "The application could not be completed on the employer's site.";
             if (result.stop === "closed") {
-                await checkpoints.clear(fullApp.id);
-                await applicationQueueService.markFailed(queueJobId, reason, false);
-                await notificationService.create(queueJob.userId, {
-                    type: "APPLICATION_FAILED",
-                    title: "Job No Longer Available",
-                    message: `${jobOpening.title} at ${companyName} is no longer accepting applications.`,
-                    applicationId: fullApp.id,
-                });
-                return false;
+                return await this.failClosed(queueJobId, fullApp, reason);
             }
             const kind = result.stop ?? (result.requiresHumanVerification ? "challenge" : "error");
             return await this.pause(queueJobId, fullApp, kind, reason, result);
@@ -660,6 +657,18 @@ export class AutoApplyService {
         } finally {
             clearInterval(heartbeat);
         }
+    }
+
+    private async failClosed(queueJobId: string, application: any, reason: string): Promise<false> {
+        await checkpoints.clear(application.id);
+        await applicationQueueService.markFailed(queueJobId, reason, false);
+        await notificationService.create(application.userId, {
+            type: "APPLICATION_FAILED",
+            title: "Job No Longer Available",
+            message: `${application.job.title} at ${application.job.company?.name || "Company"} is no longer accepting applications.`,
+            applicationId: application.id,
+        });
+        return false;
     }
 
     private async complete(queueJobId: string, application: any, evidence: Record<string, unknown>): Promise<void> {

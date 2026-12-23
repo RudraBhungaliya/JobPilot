@@ -1,4 +1,6 @@
 import { prisma } from "@jobpilot/database";
+import { MIN_LISTED_SCORE, vacancyKey } from "../matching/job-suitability.js";
+import { REMOTE_FEED_SOURCES } from "../sources/live-ats.service.js";
 import liveAtsService from "../sources/live-ats.service.js";
 import type { SourceJob } from "../sources/source.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
@@ -129,6 +131,8 @@ export class LoopExecutionEngine {
 
       const candidateJobs = Array.from(discoveredJobsMap.values()).filter((j) => {
         const comp = (j.company || "").toLowerCase().trim();
+        // Feeds republish adverts that cannot be verified with the employer.
+        if (REMOTE_FEED_SOURCES.includes(j.source)) return false;
         if (excluded.some((ex) => comp.includes(ex))) {
           return false;
         }
@@ -155,6 +159,7 @@ export class LoopExecutionEngine {
       };
 
       // Match and rank candidate jobs against candidate profile and loop criteria
+      const vacancies = new Set<string>();
       const rankedCandidateJobs = jobMatchingService.matchAndRankJobs(
         candidateContext,
         candidateJobs.map((j) => ({
@@ -164,10 +169,18 @@ export class LoopExecutionEngine {
           company: j.company,
           description: j.description,
           location: j.location || "",
+          allLocations: j.allLocations,
+          workMode: j.workMode,
+          publishedAt: j.publishedAt,
           url: j.url,
         })),
         loopCriteria,
-      );
+      ).filter(({ job, scorecard }) => {
+        // Only jobs the candidate could get are saved, and each vacancy once.
+        if (scorecard.unsuitable || scorecard.matchScore < MIN_LISTED_SCORE) return false;
+        const key = vacancyKey(job);
+        return vacancies.has(key) ? false : vacancies.add(key);
+      });
 
       // Deduplicate against PostgreSQL database and persist real jobs
       const discoveryLimit = loop.dailyDiscoveryLimit || 50;
@@ -270,6 +283,7 @@ export class LoopExecutionEngine {
       }
 
       // 7. Calculate next run schedule (e.g., 24 hours later)
+      const discoveredCount = rankedCandidateJobs.length;
       const now = new Date();
       const nextRunAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
@@ -289,7 +303,8 @@ export class LoopExecutionEngine {
 
       logger.info("LoopExecutionEngine: loop execution completed", {
         loopId: loop.id,
-        discoveredTotal: candidateJobs.length,
+        searchedTotal: candidateJobs.length,
+        discoveredTotal: discoveredCount,
         newlyPersistedCount,
         nextRunAt,
       });
@@ -300,7 +315,7 @@ export class LoopExecutionEngine {
           userId: loop.userId,
           loopId: loop.id,
           loopName: loop.name,
-          discoveredCount: candidateJobs.length,
+          discoveredCount,
           newlyPersistedCount,
           status: "ACTIVE",
           timestamp: new Date().toISOString(),
@@ -334,7 +349,7 @@ export class LoopExecutionEngine {
       return {
         success: true,
         loop: updatedLoop,
-        discoveredCount: candidateJobs.length,
+        discoveredCount,
         newlyPersistedCount,
         dispatchedCount: pipelineSyncSummary?.newlyQueuedCount || 0,
         pipelineSync: pipelineSyncSummary,
@@ -352,7 +367,7 @@ export class LoopExecutionEngine {
           companyTier: r.scorecard.companyTier,
           rank: r.rank,
         })),
-        message: `Discovered and ranked ${candidateJobs.length} live openings (${newlyPersistedCount} new jobs saved).`,
+        message: `Found ${discoveredCount} openings that fit your profile (${newlyPersistedCount} new jobs saved).`,
       };
     } catch (err: any) {
       // Safe error handling: log error and update loop status to ERROR

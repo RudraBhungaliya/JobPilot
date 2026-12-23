@@ -52,6 +52,20 @@ const EnvSchema = z.object({
     .transform((v) => Number(v))
     .pipe(z.number().int().min(0).max(60 * 60 * 1000)),
 
+  /** New applications one candidate can queue per day, across every loop. */
+  MAX_DAILY_QUEUE: z
+    .string()
+    .default("10")
+    .transform((v) => Number(v))
+    .pipe(z.number().int().min(1).max(100)),
+
+  /** Lowest match score, out of 100, that may be queued. */
+  MIN_QUEUE_MATCH_SCORE: z
+    .string()
+    .default("70")
+    .transform((v) => Number(v))
+    .pipe(z.number().int().min(0).max(100)),
+
   HEADLESS: z
     .enum(["new", "true", "false"])
     .default("new"),
