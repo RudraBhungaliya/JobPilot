@@ -5,12 +5,8 @@ import {
   Upload,
   FileText,
   CheckCircle2,
-  AlertTriangle,
-  Play,
-  Pause,
   Search,
   MapPin,
-  Clock,
   Check,
   ChevronRight,
   X,
@@ -18,26 +14,19 @@ import {
   RefreshCw,
   Building2,
   ShieldCheck,
-  Send,
   Briefcase,
   Layers,
   Activity,
   Zap,
   ExternalLink,
   BarChart3,
-  Award,
   Copy,
-  Edit3,
-  Trash2,
   Eye,
   Target,
   Bell,
   User,
   ShieldAlert,
   Loader2,
-  Wand2,
-  Mail,
-  Filter,
   Globe,
   Code2,
   GraduationCap,
@@ -45,6 +34,8 @@ import {
 import { useRouter } from "next/navigation";
 import { JobSearchLoopsView } from "../components/job-search-loops";
 import { InterventionsHub } from "../components/interventions-hub";
+import { historyEntry } from "../lib/history-entry";
+import { EmailUpdates } from "../components/email-updates";
 import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
 
 export interface JobOpening {
@@ -56,7 +47,8 @@ export interface JobOpening {
   categoryLabel: string;
   location: string;
   city: string;
-  workMode: "Remote" | "Hybrid" | "Onsite";
+  workMode: string;
+  isRemote: boolean;
   url: string;
   atsUrl?: string;
   canonicalUrl?: string;
@@ -85,7 +77,6 @@ export interface CandidateProfile {
   nationality?: string;
 
   address?: string;
-  addressLine2?: string;
   city: string;
   state?: string;
   country?: string;
@@ -94,26 +85,25 @@ export interface CandidateProfile {
   summary?: string;
   currentTitle: string;
   currentCompany: string;
-  yearsOfExperience: number;
-  expectedSalaryLPA: number;
-  currentSalaryLPA: number;
-  salaryCurrency?: string;
-  noticePeriodDays: number;
+  yearsOfExperience: number | null;
+  expectedSalaryLPA: number | null;
+  currentSalaryLPA: number | null;
+  noticePeriodDays: number | null;
   availableStartDate?: string;
 
-  workMode: "REMOTE" | "HYBRID" | "ONSITE";
-  willingToRelocate?: boolean;
-  willingToTravel?: boolean;
+  workMode: "REMOTE" | "HYBRID" | "ONSITE" | null;
+  willingToRelocate?: boolean | null;
+  willingToTravel?: boolean | null;
 
   workAuthorization?: string;
-  sponsorshipRequired?: boolean;
+  sponsorshipRequired?: boolean | null;
   visaStatus?: string;
-  is18OrOlder?: boolean;
-  previousEmployee?: boolean;
-  nonCompeteAgreement?: boolean;
+  is18OrOlder?: boolean | null;
+  previousEmployee?: boolean | null;
+  nonCompeteAgreement?: boolean | null;
 
-  veteran?: boolean;
-  disability?: boolean;
+  veteran?: boolean | null;
+  disability?: boolean | null;
 
   github: string;
   linkedin: string;
@@ -171,78 +161,48 @@ export interface ApplicationTrackerItem {
   questions?: Array<{ selector: string; label: string; type?: string; hint?: string; required?: boolean }>;
 }
 
+/** Nothing here may be guessed: these values end up on real applications. */
 const EMPTY_PROFILE: CandidateProfile = {
-  firstName: "Rudra",
-  middleName: "",
-  lastName: "Bhungaliya",
-  preferredName: "Rudra",
-  pronouns: "He/Him",
-  email: "rudrabhungaliya@gmail.com",
-  phone: "+91 9876543210",
-  dateOfBirth: "2002-05-15",
-  gender: "Male",
-  nationality: "Indian",
-  address: "Sarkhej - Gandhinagar Hwy",
-  addressLine2: "",
-  city: "Ahmedabad",
-  state: "Gujarat",
-  country: "India",
-  zipCode: "382421",
-  summary: "Software Engineer specializing in scalable full-stack web applications, distributed systems, and real-time backend integrations.",
-  currentTitle: "Full Stack Software Engineer",
-  currentCompany: "Tech Systems",
-  yearsOfExperience: 3,
-  expectedSalaryLPA: 28,
-  currentSalaryLPA: 18,
-  salaryCurrency: "INR",
-  noticePeriodDays: 30,
-  availableStartDate: "30 days",
-  workMode: "HYBRID",
-  willingToRelocate: true,
-  willingToTravel: true,
-  workAuthorization: "Authorized to work in India",
-  sponsorshipRequired: false,
-  visaStatus: "Citizen",
-  is18OrOlder: true,
-  previousEmployee: false,
-  nonCompeteAgreement: false,
-  veteran: false,
-  disability: false,
-  github: "https://github.com/RudraBhungaliya",
-  linkedin: "https://linkedin.com/in/rudrabhungaliya",
-  portfolio: "https://rudra.dev",
-  website: "https://rudra.dev",
-  leetcode: "https://leetcode.com/u/rudrabhungaliya",
-  codeforces: "",
-  skills: ["TypeScript", "React", "Next.js", "Node.js", "PostgreSQL", "Docker", "TailwindCSS", "Git", "REST APIs"],
-  institution: "Pandit Deendayal Energy University, Gandhinagar",
-  highestDegree: "B.Tech Computer Science & Engineering",
-  fieldOfStudy: "Computer Science",
-  graduationYear: "2024",
-  grade: "8.8 CGPA",
-  educations: [
-    {
-      institution: "Pandit Deendayal Energy University, Gandhinagar",
-      degree: "B.Tech Computer Science & Engineering",
-      fieldOfStudy: "Computer Science",
-      grade: "8.8 CGPA",
-      startDate: "2020",
-      endDate: "2024",
-      currentlyStudying: false,
-    },
-  ],
-  experienceDescription: "Architected microservices, REST APIs, and automated pipelines using TypeScript, Node.js, and PostgreSQL.",
-  experiences: [
-    {
-      company: "Tech Systems",
-      title: "Full Stack Software Engineer",
-      location: "Bengaluru, India",
-      startDate: "2024",
-      currentlyWorking: true,
-      description: "Building resilient distributed services, responsive web applications, and backend workflows.",
-    },
-  ],
+  firstName: "",
+  lastName: "",
+  email: "",
+  phone: "",
+  city: "",
+  currentTitle: "",
+  currentCompany: "",
+  yearsOfExperience: null,
+  expectedSalaryLPA: null,
+  currentSalaryLPA: null,
+  noticePeriodDays: null,
+  workMode: null,
+  github: "",
+  linkedin: "",
+  portfolio: "",
+  skills: [],
+  educations: [],
+  experiences: [],
 };
+
+/** A yes/no answer that stays unanswered until the candidate chooses. */
+function DeclarationSelect({ label, value, onChange, yes = "Yes", no = "No" }: { label: string; value?: boolean | null; onChange: (value: boolean | null) => void; yes?: string; no?: string }) {
+  return (
+    <label className="block">
+      <span className="block text-[#1D1D1F] mb-1.5 font-medium">{label}</span>
+      <select
+        value={value == null ? "" : value ? "YES" : "NO"}
+        onChange={(event) => onChange(event.target.value === "" ? null : event.target.value === "YES")}
+        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
+      >
+        <option value="">Not answered</option>
+        <option value="YES">{yes}</option>
+        <option value="NO">{no}</option>
+      </select>
+    </label>
+  );
+}
+
+const DIRECT_EMPLOYERS = /^(google|microsoft|amazon|apple|workday|oracle|eightfold|smartrecruiters)$/i;
+const LARGE_EMPLOYERS = /^(stripe|figma|databricks|airbnb|coinbase|cloudflare|mongodb|snowflake|openai|anthropic|datadog|reddit|dropbox|pinterest|twilio|okta|elastic|gitlab)\b/i;
 
 export default function Home() {
   const router = useRouter();
@@ -280,10 +240,14 @@ export default function Home() {
   // Job Filters
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [locationQuery, setLocationQuery] = useState("");
+  const [visibleJobs, setVisibleJobs] = useState(40);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const latestSearch = useRef(0);
+  const [openingTotal, setOpeningTotal] = useState<number | null>(null);
 
   // Jobs State (Live Real-Time ATS)
   const [jobs, setJobs] = useState<JobOpening[]>([]);
-  const [rawJobs, setRawJobs] = useState<any[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [selectedJobForDetails, setSelectedJobForDetails] = useState<JobOpening | null>(null);
 
@@ -293,15 +257,6 @@ export default function Home() {
   const [pipelineFilter, setPipelineFilter] = useState<string>("ALL");
 
   // Human-in-the-Loop Checkpoint Modal
-  const [securityModal, setSecurityModal] = useState<{
-    job: JobOpening | ApplicationTrackerItem;
-    applicationId?: string;
-    type: string;
-    reason: string;
-    checkpointUrl?: string;
-    questions?: Array<{ selector: string; label: string; type?: string; hint?: string; required?: boolean }>;
-  } | null>(null);
-  const [verificationAnswers, setVerificationAnswers] = useState<Record<string, any>>({});
   const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [preApplyModalOpen, setPreApplyModalOpen] = useState(false);
@@ -346,136 +301,37 @@ export default function Home() {
     setTimeout(() => setToastMessage(null), 4500);
   };
 
-  // Score jobs against candidate profile
-  const matchAndRankJobs = (jobList: JobOpening[], candidateProfile: CandidateProfile): JobOpening[] => {
-    const candidateSkills = (candidateProfile.skills || []).map((s) => s.toLowerCase());
-    const candidateTitleWords = (candidateProfile.currentTitle || "")
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length > 2 && !["and", "for", "the", "with"].includes(w));
-
-    return jobList.map((job) => {
-      const titleLower = (job.title || "").toLowerCase();
-      const descLower = (job.description || "").toLowerCase();
-      const matchedSkills: string[] = [];
-
-      for (const skill of candidateSkills) {
-        if (!skill) continue;
-        const esc = skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const regex = new RegExp(`(?:^|[^a-z0-9])${esc}(?:$|[^a-z0-9])`, "i");
-        if (regex.test(titleLower) || regex.test(descLower)) {
-          matchedSkills.push(skill.charAt(0).toUpperCase() + skill.slice(1));
-        }
-      }
-
-      // Title keyword score: reward engineering and core discipline matches
-      let titleScore = 0;
-      for (const word of candidateTitleWords) {
-        if (titleLower.includes(word)) titleScore += 14;
-      }
-      titleScore = Math.min(38, titleScore);
-
-      // Skills score
-      const skillScore = Math.min(48, matchedSkills.length * 12);
-
-      // Location / Remote alignment
-      let locationScore = 4;
-      const locLower = (job.location || "").toLowerCase();
-      if (locLower.includes("remote") || (candidateProfile.city && locLower.includes(candidateProfile.city.toLowerCase()))) {
-        locationScore = 14;
-      }
-
-      // Base relevance check: if job has zero relevant engineering title words and zero matching skills, cap low
-      const hasCoreMatch = titleScore > 0 || matchedSkills.length > 0;
-      let totalScore = Math.min(99, Math.max(15, Math.round(titleScore + skillScore + locationScore)));
-      if (!hasCoreMatch) {
-        totalScore = Math.min(32, totalScore);
-      }
-
-      // If backend returned matchScore from evaluationService, blend it
-      if (typeof job.matchScore === "number" && job.matchScore > 0) {
-        totalScore = Math.round((totalScore * 0.4) + (job.matchScore * 0.6));
-      }
-
-      return {
-        ...job,
-        matchScore: totalScore,
-        matchedSkills,
-        tags: Array.from(new Set([...(matchedSkills.slice(0, 4)), ...(job.tags || [])])).slice(0, 5),
-      };
-    }).sort((a, b) => {
-      const aLoc = (a.location || "").toLowerCase();
-      const bLoc = (b.location || "").toLowerCase();
-
-      const aForeign = /\b(united states|usa|us|u\.s\.|uk|united kingdom|canada|germany|france|poland|ireland|israel|australia|singapore|japan|austria|malaysia)\b/i.test(aLoc) || /san francisco|new york|seattle|austin|chicago|boston|toronto|london|berlin/i.test(aLoc);
-      const bForeign = /\b(united states|usa|us|u\.s\.|uk|united kingdom|canada|germany|france|poland|ireland|israel|australia|singapore|japan|austria|malaysia)\b/i.test(bLoc) || /san francisco|new york|seattle|austin|chicago|boston|toronto|london|berlin/i.test(bLoc);
-
-      const aIndia = aLoc.includes("india") || /bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurgaon|noida|chennai|ahmedabad|jaipur|chandigarh/i.test(aLoc);
-      const bIndia = bLoc.includes("india") || /bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurgaon|noida|chennai|ahmedabad|jaipur|chandigarh/i.test(bLoc);
-
-      const aRemote = !aForeign && (aLoc.includes("remote") || aLoc.includes("global") || aLoc.includes("anywhere") || aLoc.includes("worldwide"));
-      const bRemote = !bForeign && (bLoc.includes("remote") || bLoc.includes("global") || bLoc.includes("anywhere") || bLoc.includes("worldwide"));
-
-      const aPriority = aIndia ? 4 : aRemote ? 3 : aForeign ? 1 : 2;
-      const bPriority = bIndia ? 4 : bRemote ? 3 : bForeign ? 1 : 2;
-
-      if (aPriority !== bPriority) return bPriority - aPriority;
-      return (b.matchScore || 0) - (a.matchScore || 0);
-    });
-  };
-
   // Convert raw backend job to JobOpening
   const formatRawJob = (raw: any): JobOpening => {
-    const comp = raw.company || "Enterprise";
-    const loc = raw.location || "Remote";
-    const isMnc = /google|microsoft|stripe|apple|amazon|meta|figma|salesforce|uber/i.test(comp);
-    const isUnicorn = /discord|swiggy|zepto|razorpay|cred|zomato|postman|groww/i.test(comp);
-    const isRemote = /remote/i.test(loc) || /remote/i.test(raw.title || "");
-
-    let cat: JobOpening["category"] = "TIER_3_MIDMARKET";
-    let catLabel = "Mid-Market";
-    if (isMnc) {
-      cat = "TIER_1_MNC";
-      catLabel = "Tier 1 MNC";
-    } else if (isUnicorn) {
-      cat = "TIER_2_UNICORN";
-      catLabel = "Semi-MNC / Unicorn";
-    } else if (isRemote) {
-      cat = "REMOTE";
-      catLabel = "Remote Tech";
-    }
-
-    const rawSalary = raw.salaryRange || raw.salaryINR || (raw.salary ? String(raw.salary) : undefined);
-    const salaryINR = rawSalary && rawSalary.trim() ? rawSalary.trim() : "Undisclosed by Employer";
-    const minLPA = typeof raw.salaryMinLPA === "number" ? raw.salaryMinLPA : (typeof raw.minSalaryLPA === "number" ? raw.minSalaryLPA : undefined);
-    const maxLPA = typeof raw.salaryMaxLPA === "number" ? raw.salaryMaxLPA : (typeof raw.maxSalaryLPA === "number" ? raw.maxSalaryLPA : undefined);
-
-    const verifiedUrl = raw.sourceUrl || raw.applicationUrl || raw.url || "";
-    const rawExp = raw.experienceLevel || raw.minExperience;
-    const experienceLevel = rawExp && typeof rawExp === "string" && rawExp.trim() ? rawExp.trim() : "Not Specified";
-
+    const location = raw.location || "";
+    const isRemote = /remote/i.test(raw.workMode || location);
+    const isLarge = DIRECT_EMPLOYERS.test(raw.source || "") || LARGE_EMPLOYERS.test(raw.company || "");
+    const [category, categoryLabel]: [JobOpening["category"], string] = isLarge
+      ? ["TIER_1_MNC", "MNC"]
+      : isRemote ? ["REMOTE", "Remote"] : ["TIER_2_UNICORN", "Semi-MNC"];
+    const url = raw.sourceUrl || raw.url || "";
     return {
-      id: raw.id || raw.externalId || `job-${Math.random().toString(36).slice(2, 9)}`,
-      title: raw.title || "Software Engineer",
-      company: comp,
-      department: raw.department || "Engineering",
-      category: cat,
-      categoryLabel: catLabel,
-      location: loc,
-      city: loc.split(",")[0]?.trim() || "Bengaluru",
-      workMode: isRemote ? "Remote" : "Hybrid",
-      url: verifiedUrl,
-      atsUrl: raw.atsUrl || raw.applicationUrl || raw.url,
-      canonicalUrl: verifiedUrl,
-      source: raw.source || "greenhouse",
-      atsProvider: (raw.source || "greenhouse").toUpperCase(),
-      salaryINR,
-      salaryMinLPA: minLPA,
-      salaryMaxLPA: maxLPA,
-      experienceLevel,
-      tags: Array.isArray(raw.tags) && raw.tags.length > 0 ? raw.tags : ["Engineering"],
+      id: raw.id || url,
+      title: raw.title,
+      company: raw.company,
+      department: raw.department || "",
+      category,
+      categoryLabel,
+      isRemote,
+      location: location || "Location not stated",
+      city: location.split(",")[0].trim(),
+      workMode: raw.workMode || (isRemote ? "Remote" : ""),
+      url,
+      atsUrl: raw.applicationUrl || url,
+      canonicalUrl: url,
+      source: raw.source,
+      atsProvider: (raw.source || "").toUpperCase(),
+      salaryINR: raw.salaryRange || "Undisclosed by Employer",
+      experienceLevel: raw.employmentType || "Not Specified",
+      tags: Array.isArray(raw.tags) ? raw.tags.slice(0, 6) : [],
       description: raw.description || "",
       matchScore: typeof raw.matchScore === "number" ? raw.matchScore : undefined,
+      matchedSkills: raw.matchedSkills ?? [],
     };
   };
 
@@ -501,31 +357,34 @@ export default function Home() {
     return cleaned || "Role overview and technical requirements are available on the official career board.";
   };
 
-  // Fetch real-time openings from live backend endpoint
-  const fetchLiveJobs = async (customProfile?: CandidateProfile, keyword?: string) => {
+  // Search the stored openings. Matching, synonyms and ranking happen on the server.
+  const fetchLiveJobs = async (keyword = searchQuery, location = locationQuery) => {
+    const request = ++latestSearch.current;
     setLoadingJobs(true);
+    setVisibleJobs(40);
+    setJobsError(null);
     try {
-      const activeProf = customProfile || profile;
-      const searchKw = keyword !== undefined
-        ? keyword
-        : (searchQuery.trim() || activeProf.currentTitle || "");
-      const queryParam = searchKw.trim()
-        ? `?keyword=${encodeURIComponent(searchKw.trim())}`
-        : "";
-      const res = await fetch(`/api/v1/jobs/live${queryParam}`);
-      if (!res.ok) throw new Error("Failed to fetch jobs");
-      const json = await res.json();
-      if (json.data && Array.isArray(json.data)) {
-        setRawJobs(json.data);
-        const mapped = json.data.map(formatRawJob);
-        const ranked = matchAndRankJobs(mapped, activeProf);
-        setJobs(ranked);
-      }
-    } catch {
-      // Fallback
+      const params = new URLSearchParams();
+      if (keyword.trim()) params.set("keyword", keyword.trim());
+      if (location.trim()) params.set("location", location.trim());
+      const res = await fetch(`/api/v1/jobs/live?${params}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.message || "Job search is unavailable. Please try again.");
+      // A slower, older search must not replace a newer one.
+      if (request !== latestSearch.current) return;
+      const found: JobOpening[] = (json.data ?? []).map(formatRawJob);
+      if (!keyword.trim()) found.sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
+      setJobs(found);
+    } catch (error) {
+      if (request === latestSearch.current) setJobsError(error instanceof Error ? error.message : "Job search is unavailable.");
     } finally {
-      setLoadingJobs(false);
+      if (request === latestSearch.current) setLoadingJobs(false);
     }
+  };
+
+  const fetchOpeningTotal = async () => {
+    const res = await fetch("/api/v1/jobs/sources").catch(() => null);
+    if (res?.ok) setOpeningTotal((await res.json()).data.open);
   };
 
   // Fetch PostgreSQL Pipeline Stats
@@ -574,13 +433,13 @@ export default function Home() {
 
           return {
             id: item.id,
-            title: item.jobTitle || item.job?.title || item.title || "Software Engineer",
+            title: item.jobTitle || item.job?.title || item.title || "Job",
             company: item.company?.name || item.companyName || item.job?.company?.name || (typeof item.company === "string" ? item.company : "Company"),
             status: mappedStatus,
             time: item.appliedAt ? new Date(item.appliedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : item.lastUpdated || "Recently",
             atsProvider: item.company?.verifiedAts || item.atsProvider || item.job?.atsProvider || "Universal Web",
-            salaryINR: item.salaryRange || item.salaryINR || "Competitive",
-            location: item.location || item.company?.location || "Remote",
+            salaryINR: item.salaryRange || item.salaryINR || "",
+            location: item.location || "",
             canonicalUrl: item.jobUrl || item.canonicalUrl || item.job?.url || item.url,
             checkpointUrl: item.canonicalUrl || item.jobUrl || item.job?.url || item.url,
             step: item.status === "WAITING_FOR_USER"
@@ -654,7 +513,7 @@ export default function Home() {
             firstName: d.firstName || prev.firstName,
             middleName: d.middleName ?? prev.middleName,
             lastName: d.lastName || prev.lastName,
-            preferredName: d.preferredName || d.firstName || prev.preferredName,
+            preferredName: d.preferredName || prev.preferredName,
             pronouns: d.pronouns ?? prev.pronouns,
             email: d.email || prev.email,
             phone: d.phone || prev.phone,
@@ -664,7 +523,6 @@ export default function Home() {
             gender: d.gender ?? prev.gender,
             nationality: d.nationality ?? prev.nationality,
             address: d.address ?? prev.address,
-            addressLine2: d.addressLine2 ?? prev.addressLine2,
             city: d.city || prev.city,
             state: d.state || prev.state,
             country: d.country || prev.country,
@@ -675,20 +533,19 @@ export default function Home() {
             yearsOfExperience: typeof d.yearsOfExperience === "number" ? d.yearsOfExperience : prev.yearsOfExperience,
             expectedSalaryLPA: typeof d.expectedSalary === "number" ? Math.round(d.expectedSalary / 100000) : prev.expectedSalaryLPA,
             currentSalaryLPA: typeof d.currentSalary === "number" ? Math.round(d.currentSalary / 100000) : prev.currentSalaryLPA,
-            salaryCurrency: d.compensationCurrency || d.salaryCurrency || prev.salaryCurrency || "INR",
             noticePeriodDays: typeof d.noticePeriodDays === "number" ? d.noticePeriodDays : (typeof d.noticePeriod === "number" ? d.noticePeriod : prev.noticePeriodDays),
             availableStartDate: d.availableStartDate || prev.availableStartDate,
             workMode: d.workMode || prev.workMode,
-            willingToRelocate: d.willingToRelocate ?? prev.willingToRelocate ?? true,
-            willingToTravel: d.willingToTravel ?? prev.willingToTravel ?? true,
-            workAuthorization: d.workAuthorization || prev.workAuthorization || "Authorized to work in India",
-            sponsorshipRequired: d.sponsorshipRequired ?? prev.sponsorshipRequired ?? false,
+            willingToRelocate: d.willingToRelocate ?? prev.willingToRelocate,
+            willingToTravel: d.willingToTravel ?? prev.willingToTravel,
+            workAuthorization: d.workAuthorization || prev.workAuthorization,
+            sponsorshipRequired: d.sponsorshipRequired ?? prev.sponsorshipRequired,
             visaStatus: d.visaStatus ?? prev.visaStatus,
-            is18OrOlder: d.is18OrOlder ?? prev.is18OrOlder ?? true,
-            previousEmployee: d.previousEmployee ?? prev.previousEmployee ?? false,
-            nonCompeteAgreement: d.nonCompeteAgreement ?? prev.nonCompeteAgreement ?? false,
-            veteran: d.veteran ?? prev.veteran ?? false,
-            disability: d.disability ?? prev.disability ?? false,
+            is18OrOlder: d.is18OrOlder ?? prev.is18OrOlder,
+            previousEmployee: d.previousEmployee ?? prev.previousEmployee,
+            nonCompeteAgreement: d.nonCompeteAgreement ?? prev.nonCompeteAgreement,
+            veteran: d.veteran ?? prev.veteran,
+            disability: d.disability ?? prev.disability,
             github: d.github || prev.github,
             linkedin: d.linkedin || prev.linkedin,
             portfolio: d.portfolio || prev.portfolio,
@@ -701,7 +558,7 @@ export default function Home() {
             institution: firstEdu?.institution || prev.institution,
             highestDegree: firstEdu?.degree || prev.highestDegree,
             fieldOfStudy: firstEdu?.fieldOfStudy || prev.fieldOfStudy,
-            graduationYear: firstEdu?.endDate ? String(new Date(firstEdu.endDate).getFullYear()) : prev.graduationYear,
+            graduationYear: firstEdu?.endDate ? String(new Date(firstEdu.endDate).getUTCFullYear()) : prev.graduationYear,
             grade: firstEdu?.grade || prev.grade,
             educations: d.educations || prev.educations || [],
             experienceDescription: firstExp?.description || prev.experienceDescription,
@@ -718,40 +575,33 @@ export default function Home() {
     const prof = customProfile || profile;
     setIsSavingProfile(true);
     try {
-      const eduPayload = prof.educations && prof.educations.length > 0
-        ? prof.educations.map((e) => ({
-            institution: e.institution,
-            degree: e.degree,
-            fieldOfStudy: e.fieldOfStudy || "Engineering / Science",
-            grade: e.grade || undefined,
-            currentlyStudying: e.currentlyStudying ?? false,
-          }))
-        : prof.institution && prof.highestDegree
-        ? [{
-            institution: prof.institution,
-            degree: prof.highestDegree,
-            fieldOfStudy: prof.fieldOfStudy || "Computer Science & Engineering",
-            grade: prof.grade || undefined,
-            currentlyStudying: false,
-          }]
+      // The form edits the most recent entry; the rest of the history is kept as it is.
+      const [education, ...olderEducations] = prof.educations ?? [];
+      const [experience, ...olderExperiences] = prof.experiences ?? [];
+      const sameYear = education?.endDate && String(new Date(education.endDate).getUTCFullYear()) === prof.graduationYear;
+      const eduPayload = prof.institution && prof.highestDegree
+        ? [
+            {
+              ...historyEntry(education),
+              institution: prof.institution,
+              degree: prof.highestDegree,
+              fieldOfStudy: prof.fieldOfStudy || undefined,
+              grade: prof.grade || undefined,
+              endDate: sameYear ? education.endDate : /^\d{4}$/.test(prof.graduationYear ?? "") ? `${prof.graduationYear}-01-01` : undefined,
+            },
+            ...olderEducations.map(historyEntry),
+          ]
         : undefined;
-
-      const expPayload = prof.experiences && prof.experiences.length > 0
-        ? prof.experiences.map((e) => ({
-            company: e.company,
-            title: e.title,
-            location: e.location || undefined,
-            description: e.description || `${e.title} at ${e.company}`,
-            currentlyWorking: e.currentlyWorking ?? true,
-          }))
-        : prof.currentCompany && prof.currentTitle
-        ? [{
-            company: prof.currentCompany,
-            title: prof.currentTitle,
-            location: prof.city || undefined,
-            description: prof.experienceDescription || `${prof.currentTitle} at ${prof.currentCompany}`,
-            currentlyWorking: true,
-          }]
+      const expPayload = prof.currentCompany && prof.currentTitle
+        ? [
+            {
+              ...historyEntry(experience),
+              company: prof.currentCompany,
+              title: prof.currentTitle,
+              description: prof.experienceDescription || undefined,
+            },
+            ...olderExperiences.map(historyEntry),
+          ]
         : undefined;
 
       const res = await fetch("/api/v1/profile", {
@@ -761,6 +611,9 @@ export default function Home() {
           firstName: prof.firstName,
           middleName: prof.middleName || null,
           lastName: prof.lastName,
+          preferredName: prof.preferredName || null,
+          pronouns: prof.pronouns || null,
+          availableStartDate: prof.availableStartDate || null,
           email: prof.email,
           phone: prof.phone,
           dateOfBirth: prof.dateOfBirth ? new Date(prof.dateOfBirth) : null,
@@ -774,11 +627,11 @@ export default function Home() {
           summary: prof.summary || null,
           currentTitle: prof.currentTitle || null,
           currentCompany: prof.currentCompany || null,
-          yearsOfExperience: prof.yearsOfExperience || 0,
+          yearsOfExperience: prof.yearsOfExperience,
           expectedSalary: prof.expectedSalaryLPA ? prof.expectedSalaryLPA * 100000 : null,
           currentSalary: prof.currentSalaryLPA ? prof.currentSalaryLPA * 100000 : null,
-          noticePeriod: prof.noticePeriodDays || 30,
-          noticePeriodDays: prof.noticePeriodDays || 30,
+          noticePeriod: prof.noticePeriodDays,
+          noticePeriodDays: prof.noticePeriodDays,
           workMode: prof.workMode,
           github: prof.github || null,
           linkedin: prof.linkedin || null,
@@ -787,15 +640,15 @@ export default function Home() {
           leetcode: prof.leetcode || null,
           codeforces: prof.codeforces || null,
           workAuthorization: prof.workAuthorization || null,
-          sponsorshipRequired: prof.sponsorshipRequired ?? false,
+          sponsorshipRequired: prof.sponsorshipRequired ?? null,
           visaStatus: prof.visaStatus || null,
-          is18OrOlder: prof.is18OrOlder ?? true,
-          previousEmployee: prof.previousEmployee ?? false,
-          nonCompeteAgreement: prof.nonCompeteAgreement ?? false,
-          willingToRelocate: prof.willingToRelocate ?? true,
-          willingToTravel: prof.willingToTravel ?? true,
-          veteran: prof.veteran ?? false,
-          disability: prof.disability ?? false,
+          is18OrOlder: prof.is18OrOlder ?? null,
+          previousEmployee: prof.previousEmployee ?? null,
+          nonCompeteAgreement: prof.nonCompeteAgreement ?? null,
+          willingToRelocate: prof.willingToRelocate ?? null,
+          willingToTravel: prof.willingToTravel ?? null,
+          veteran: prof.veteran ?? null,
+          disability: prof.disability ?? null,
           skills: prof.skills.map((name) => ({ name })),
           educations: eduPayload,
           experiences: expPayload,
@@ -833,6 +686,7 @@ export default function Home() {
   // Initialize and load backend state with real-time polling
   useEffect(() => {
     fetchLiveJobs();
+    fetchOpeningTotal();
     fetchCandidateProfile();
     fetchPipelineStats();
     fetchBackendApplications();
@@ -963,19 +817,6 @@ export default function Home() {
                       : app
                   )
                 );
-                const targetApp = applications.find((a) => a.id === applicationId);
-                setSecurityModal({
-                  job: targetApp || ({
-                    id: applicationId,
-                    title: "Application Challenge",
-                    company: metadata?.companyName || "Employer Portal",
-                  } as any),
-                  applicationId,
-                  type: actionType || "SECURITY_CHALLENGE",
-                  reason: effectiveReason,
-                  questions: effectiveQuestions,
-                  checkpointUrl: metadata?.checkpointUrl || targetApp?.canonicalUrl,
-                });
                 showToast(`Action Required: ${effectiveReason}`);
                 fetchPipelineStats();
                 fetchBackendApplications();
@@ -1064,8 +905,7 @@ export default function Home() {
       ...profile,
       firstName: extData.firstName || profile.firstName,
       lastName: extData.lastName || profile.lastName,
-      preferredName: extData.firstName || profile.preferredName,
-      email: extData.email || profile.email,
+            email: extData.email || profile.email,
       phone: extData.phone || profile.phone,
       city: extData.city || profile.city,
       country: extData.country || profile.country,
@@ -1095,11 +935,11 @@ export default function Home() {
     saveCandidateProfile(updatedProfile);
 
     // Target query based on candidate's real title and top skills
-    const targetQuery = updatedProfile.currentTitle || (updatedProfile.skills.slice(0, 2).join(" ")) || "Full Stack";
+    const targetQuery = updatedProfile.currentTitle || (updatedProfile.skills.slice(0, 2).join(" "));
     setSearchQuery(targetQuery);
 
     // Immediately trigger live ATS search for the candidate's skillset
-    fetchLiveJobs(updatedProfile, targetQuery);
+    fetchLiveJobs(targetQuery);
 
     showToast(
       `✨ Resume parsed (${sourceName})! Sourcing live openings tailored for ${updatedProfile.currentTitle || targetQuery}.`
@@ -1234,60 +1074,6 @@ export default function Home() {
     }
   };
 
-  // 1-Click Load Preloaded Sample Resume
-  const handleUseSampleResume = async () => {
-    const sampleText = `Rudra Bhungaliya
-Senior Full Stack Engineer
-Bengaluru, India
-Email: rudrabhungaliya@gmail.com | Phone: +91 9876543210
-LinkedIn: https://linkedin.com/in/rudrabhungaliya | GitHub: https://github.com/RudraBhungaliya | Portfolio: https://rudra.dev
-
-Summary:
-Full Stack and Distributed Systems Engineer with 5+ years of experience designing high-throughput web applications, microservices, and workflow automation platforms. Deep expertise in TypeScript, React, Next.js, Node.js, PostgreSQL, Docker, Redis, and Cloud Infrastructure.
-
-Work Experience:
-Senior Full Stack Engineer | Tech Systems India (Bengaluru)
-2021 - Present
-- Architected high-concurrency microservices processing 15M+ daily requests using Node.js, TypeScript, PostgreSQL, and Redis.
-- Led front-end modernization to Next.js App Router, cutting LCP by 48% and boosting SEO engagement.
-- Automated CI/CD deployment pipelines using Docker, Kubernetes, and AWS ECS.
-
-Software Engineer | InnoTech Solutions
-2019 - 2021
-- Built responsive web dashboards using React, Redux, and Tailwind CSS.
-- Developed resilient REST and GraphQL APIs using Node.js and PostgreSQL.
-
-Technical Skills:
-TypeScript, JavaScript, React, Next.js, Node.js, Express, PostgreSQL, MongoDB, Redis, Docker, Kubernetes, AWS, Microservices, Python, Golang, GraphQL, REST APIs, Tailwind CSS.
-
-Education:
-B.Tech in Computer Science & Engineering | Visvesvaraya Technological University (2015 - 2019)`;
-
-    setFile({ name: "Rudra_Bhungaliya_Senior_FullStack.pdf", size: "248 KB" });
-    setIsParsing(true);
-    showToast("Loading sample engineer profile...");
-
-    try {
-      const res = await fetch("/api/v1/resumes/parse-text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: sampleText }),
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.data) {
-          applyExtractedProfile(json.data, "Sample Senior Resume");
-          return;
-        }
-      }
-    } catch {
-      // Fallback
-    } finally {
-      setIsParsing(false);
-    }
-  };
-
   // Polish / Tailor Resume with AI for a specific Job
   const handleTailorResumeForJob = async (job: JobOpening) => {
     setTailorModal({
@@ -1325,66 +1111,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     } catch (err: any) {
       setTailorModal((prev) => (prev ? { ...prev, isGenerating: false } : null));
       showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`);
-    }
-  };
-
-  // Send Human Intervention / Status Notification Email
-  const handleSendNotificationEmail = async (job: JobOpening | ApplicationTrackerItem) => {
-    try {
-      showToast("Dispatching status notification email...");
-      const res = await fetch("/api/v1/notifications/test-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          candidateName: `${profile.firstName} ${profile.lastName}`,
-          jobTitle: job.title,
-          companyName: job.company,
-          reason: "Automated submission update & human checkpoint verification alert.",
-          actionUrl: job.canonicalUrl || "http://localhost:3000",
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(`📧 Status notification alert dispatched to ${profile.email}!`);
-      } else {
-        showToast(data.message || "Email provider notification dispatched.");
-      }
-    } catch {
-      showToast("Notification alert recorded.");
-    }
-  };
-
-  // Resolve Human-in-the-Loop Checkpoint
-  const handleResolveCheckpoint = async (appId: string, answers: Record<string, any>) => {
-    try {
-      showToast("Submitting verification & resuming application...");
-      const res = await fetch(`/api/v1/applications/${appId}/resume`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ answers }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok && !data.success) {
-        throw new Error(data.message || "Failed to resume application.");
-      }
-
-      setApplications((prev) =>
-        prev.map((a) =>
-          a.id === appId
-            ? {
-                ...a,
-                status: "RUNNING",
-                step: "Verification accepted (RESUMED). Submitting to employer portal...",
-                reason: undefined,
-              }
-            : a
-        )
-      );
-      setSecurityModal(null);
-      setVerificationAnswers({});
-      showToast("Verification accepted! Application resumed and submitting.");
-    } catch (err: any) {
-      showToast(`Verification error: ${err.message || "Failed to submit verification"}`);
     }
   };
 
@@ -1475,14 +1201,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               : a
           )
         );
-        setSecurityModal({
-          job,
-          applicationId: appId,
-          type: serverApp?.verificationType || "SECURITY_CHALLENGE",
-          reason: serverApp?.reason || "Verification challenge detected on careers portal",
-          questions: serverApp?.questions,
-          checkpointUrl: serverApp?.checkpointUrl || job.canonicalUrl || job.url,
-        });
+        router.push(`/checkpoint/${appId}`);
         showToast(`⚠️ Verification required for ${job.company}`);
       } else {
         setApplications((prev) =>
@@ -1514,68 +1233,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     }
   };
 
-  // Filtered jobs for Verified Jobs tab with intelligent synonyms and SDE Intern expansion
-  const filteredJobs = jobs.filter((j) => {
-    if (categoryFilter !== "ALL" && j.category !== categoryFilter) return false;
-    if (!searchQuery.trim()) return true;
-
-    const q = searchQuery.toLowerCase().trim();
-    const titleLower = j.title.toLowerCase();
-    const compLower = j.company.toLowerCase();
-    const locLower = (j.location || "").toLowerCase();
-    const tagsLower = j.tags.map((t) => t.toLowerCase());
-    const fullText = `${titleLower} ${compLower} ${locLower} ${tagsLower.join(" ")}`;
-
-    // 1. Direct full text substring
-    if (fullText.includes(q)) return true;
-
-    // 2. Powerful SDE Intern / SWE Internship expansion
-    const isSdeQuery = /\b(sde|swe|software|engineer|developer|frontend|backend|fullstack|full stack)\b/i.test(q);
-    const isInternQuery = /\b(intern|internship|trainee|fresher|campus|student|apprentice)\b/i.test(q);
-    const isBengaluruQuery = /\b(bengaluru|bangalore|blr)\b/i.test(q);
-
-    if (isSdeQuery && isInternQuery) {
-      const roleMatches = /\b(sde|swe|software|engineer|developer|frontend|backend|full stack|web|platform|systems)\b/i.test(titleLower) ||
-                          tagsLower.some((t) => /\b(react|node|typescript|python|java|go|engineering)\b/i.test(t));
-      const levelMatches = /\b(intern|internship|trainee|fresher|campus|student|apprentice|graduate|junior|associate)\b/i.test(titleLower) ||
-                           (j.salaryINR && j.salaryINR.toLowerCase().includes("stipend")) ||
-                           (typeof j.salaryMinLPA === "number" && j.salaryMinLPA <= 20);
-      if (roleMatches && levelMatches) {
-        if (isBengaluruQuery) {
-          return /\b(bengaluru|bangalore|blr|karnataka|india|remote)\b/i.test(locLower);
-        }
-        return true;
-      }
-    }
-
-    // 3. Synonym dictionary matching
-    const SYNONYMS: Record<string, string[]> = {
-      sde: ["sde", "software", "engineer", "developer", "swe", "programming"],
-      swe: ["swe", "software", "engineer", "developer", "sde"],
-      intern: ["intern", "internship", "trainee", "fresher", "campus", "student", "graduate"],
-      bengaluru: ["bengaluru", "bangalore", "blr", "karnataka", "india"],
-      bangalore: ["bengaluru", "bangalore", "blr", "karnataka", "india"],
-      frontend: ["frontend", "front-end", "react", "ui", "web"],
-      backend: ["backend", "back-end", "node", "java", "go", "python", "api"],
-      fullstack: ["fullstack", "full stack", "software", "developer"],
-    };
-
-    const tokens = q.split(/\s+/).filter((t) => t.length > 1);
-    if (tokens.length === 0) return true;
-
-    const matchedTokenCount = tokens.filter((token) => {
-      if (fullText.includes(token)) return true;
-      const syns = SYNONYMS[token];
-      if (syns && syns.some((syn) => fullText.includes(syn))) return true;
-      return false;
-    }).length;
-
-    if (tokens.length <= 2) {
-      return matchedTokenCount === tokens.length || (matchedTokenCount >= 1 && (titleLower.includes(tokens[0]) || titleLower.includes(tokens[1])));
-    }
-
-    return matchedTokenCount >= Math.ceil(tokens.length * 0.5);
-  });
+  const filteredJobs = jobs.filter((job) =>
+    categoryFilter === "ALL" || (categoryFilter === "REMOTE" ? job.isRemote : job.category === categoryFilter));
 
   // Filtered applications for Pipeline tab
   const filteredApplications = applications.filter((app) => {
@@ -1753,7 +1412,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   {file?.name || "Resume.pdf"}
                 </span>
                 <span className="text-[10px] text-[#6E6E73] block">
-                  {profile.currentTitle || "Software Engineer"}
+                  {profile.currentTitle || "Add your current title"}
                 </span>
               </div>
             </div>
@@ -1765,14 +1424,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 className="flex-1 bg-white hover:bg-[#E5E7EB] text-[#1D1D1F] py-1 rounded-full text-[10px] font-semibold border border-[#E5E7EB] transition cursor-pointer text-center"
               >
                 Upload File
-              </button>
-              <button
-                onClick={handleUseSampleResume}
-                disabled={isParsing}
-                className="bg-[#0071E3]/10 hover:bg-[#0071E3]/20 text-[#0071E3] py-1 px-3 rounded-full text-[10px] font-semibold border border-[#0071E3]/20 transition cursor-pointer"
-                title="Load sample engineer profile"
-              >
-                Sample
               </button>
             </div>
           </div>
@@ -1788,7 +1439,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               <span className="text-xs text-[#6E6E73] font-medium">ATS Feed:</span>
               <div className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-mono text-[#248A3D] bg-[#34C759]/10 border border-[#34C759]/25 font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] animate-pulse" />
-                <span>{jobs.length.toLocaleString()} Live Openings</span>
+                <span>{(openingTotal ?? jobs.length).toLocaleString()} open jobs</span>
               </div>
             </div>
 
@@ -2037,8 +1688,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               {/* Executive Metrics Overview */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-2xl border border-[#E5E7EB] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-1">
-                  <span className="text-[12px] text-[#6E6E73] font-medium block">Total Verified Jobs</span>
-                  <span className="text-3xl font-semibold text-[#1D1D1F] tracking-tight block font-mono">{jobs.length}</span>
+                  <span className="text-[12px] text-[#6E6E73] font-medium block">Open jobs collected</span>
+                  <span className="text-3xl font-semibold text-[#1D1D1F] tracking-tight block font-mono">{(openingTotal ?? jobs.length).toLocaleString()}</span>
                 </div>
 
                 <div className="bg-white p-5 rounded-2xl border border-[#E5E7EB] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-1">
@@ -2098,15 +1749,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       </button>
 
                       <button
-                        onClick={handleUseSampleResume}
-                        disabled={isParsing}
-                        className="bg-[#F5F5F7] hover:bg-[#E5E7EB] text-[#1D1D1F] border border-[#E5E7EB] text-xs font-semibold px-4 py-2.5 rounded-full transition cursor-pointer flex items-center gap-2"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#248A3D]" />
-                        <span>Load Sample Profile</span>
-                      </button>
-
-                      <button
                         onClick={() => setPasteModalOpen(true)}
                         className="bg-transparent hover:bg-[#F5F5F7] text-[#0066CC] hover:text-[#0071E3] text-xs font-medium px-4 py-2.5 rounded-full border border-transparent hover:border-[#E5E7EB] transition cursor-pointer"
                       >
@@ -2119,10 +1761,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   <div className="lg:col-span-5 bg-[#F5F5F7] border border-[#E5E7EB] rounded-2xl p-5 space-y-3.5">
                     <div className="flex items-center justify-between pb-2 border-b border-[#E5E7EB]">
                       <span className="text-xs font-semibold text-[#1D1D1F]">Candidate Profile Vault</span>
-                      <span className="text-[10px] font-mono text-[#248A3D] flex items-center gap-1 font-semibold">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#248A3D]" />
-                        Verified
-                      </span>
                     </div>
 
                     {profile.firstName ? (
@@ -2131,10 +1769,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           {profile.firstName} {profile.lastName}
                         </div>
                         <div className="text-xs text-[#0071E3] font-medium">
-                          {profile.currentTitle || "Software Engineer"}
+                          {profile.currentTitle || "Add your current title"}
                         </div>
                         <div className="text-xs text-[#6E6E73]">
-                          {profile.yearsOfExperience} yrs exp • {profile.city || "Ahmedabad"} • Notice: {profile.noticePeriodDays} days
+                          {[profile.yearsOfExperience != null && `${profile.yearsOfExperience} yrs exp`, profile.city, profile.noticePeriodDays != null && `Notice: ${profile.noticePeriodDays} days`].filter(Boolean).join(" • ")}
                         </div>
                       </div>
                     ) : (
@@ -2168,7 +1806,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                               jobs.filter((j: JobOpening) => typeof j.matchScore === "number").reduce((acc: number, j: JobOpening) => acc + (j.matchScore || 0), 0) /
                                 jobs.filter((j: JobOpening) => typeof j.matchScore === "number").length
                             )}% Avg`
-                          : "Profile Grounded"}
+                          : "Needs your profile"}
                       </span>
                     </div>
                   </div>
@@ -2183,21 +1821,19 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <Target className="w-4 h-4 text-[#0071E3]" />
                       <span className="text-sm font-semibold text-[#1D1D1F]">Tier Breakdown</span>
                     </div>
-                    <span className="text-[11px] text-[#6E6E73] font-mono">100% Genuine ATS</span>
+                    <span className="text-[11px] text-[#6E6E73] font-mono">Openings in the current search</span>
                   </div>
 
                   {(() => {
                     const t1 = jobs.filter((job) => job.category === "TIER_1_MNC" || job.category === "MNC").length;
                     const t2 = jobs.filter((job) => job.category === "TIER_2_UNICORN" || job.category === "SEMI_MNC").length;
                     const t3 = jobs.filter((job) => job.category === "REMOTE").length;
-                    const t4 = jobs.filter((job) => job.category === "TIER_3_MIDMARKET" || job.category === "TIER_4_SERVICES").length;
-                    const totalTiers = t1 + t2 + t3 + t4 || 1;
+                    const totalTiers = t1 + t2 + t3 || 1;
 
                     const p1 = Math.round((t1 / totalTiers) * 100);
                     const p2 = Math.min(100, p1 + Math.round((t2 / totalTiers) * 100));
-                    const p3 = Math.min(100, p2 + Math.round((t3 / totalTiers) * 100));
 
-                    const donutBackground = `conic-gradient(#0071E3 0% ${p1}%, #2997FF ${p1}% ${p2}%, #34C759 ${p2}% ${p3}%, #AF52DE ${p3}% 100%)`;
+                    const donutBackground = `conic-gradient(#0071E3 0% ${p1}%, #2997FF ${p1}% ${p2}%, #34C759 ${p2}% 100%)`;
 
                     return (
                       <>
@@ -2207,7 +1843,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                             style={{ background: donutBackground }}
                           >
                             <div className="w-28 h-28 rounded-full bg-white flex flex-col items-center justify-center shadow-inner text-center border border-[#E5E7EB]">
-                              <span className="text-[10px] text-[#6E6E73] font-medium uppercase font-mono">Total Openings</span>
+                              <span className="text-[10px] text-[#6E6E73] font-medium uppercase font-mono">Shown</span>
                               <span className="text-xl font-bold text-[#1D1D1F] font-mono mt-0.5">
                                 {jobs.length.toLocaleString()}
                               </span>
@@ -2219,7 +1855,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           <div className="flex items-center justify-between text-[#1D1D1F]">
                             <div className="flex items-center gap-2">
                               <div className="w-2.5 h-2.5 rounded-full bg-[#0071E3]" />
-                              <span>Tier 1 MNCs (Google, MSFT, Stripe, Figma)</span>
+                              <span>MNCs</span>
                             </div>
                             <span className="font-mono font-semibold text-[#1D1D1F]">{t1}</span>
                           </div>
@@ -2227,7 +1863,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           <div className="flex items-center justify-between text-[#1D1D1F]">
                             <div className="flex items-center gap-2">
                               <div className="w-2.5 h-2.5 rounded-full bg-[#2997FF]" />
-                              <span>Semi-MNCs & Unicorns (Discord, Swiggy)</span>
+                              <span>Semi-MNCs</span>
                             </div>
                             <span className="font-mono font-semibold text-[#1D1D1F]">{t2}</span>
                           </div>
@@ -2235,17 +1871,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           <div className="flex items-center justify-between text-[#1D1D1F]">
                             <div className="flex items-center gap-2">
                               <div className="w-2.5 h-2.5 rounded-full bg-[#34C759]" />
-                              <span>Remote Global Tech</span>
+                              <span>Remote</span>
                             </div>
                             <span className="font-mono font-semibold text-[#1D1D1F]">{t3}</span>
-                          </div>
-
-                          <div className="flex items-center justify-between text-[#1D1D1F]">
-                            <div className="flex items-center gap-2">
-                              <div className="w-2.5 h-2.5 rounded-full bg-[#AF52DE]" />
-                              <span>Product Startups</span>
-                            </div>
-                            <span className="font-mono font-semibold text-[#1D1D1F]">{t4}</span>
                           </div>
                         </div>
                       </>
@@ -2361,10 +1989,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   <div>
                     <h2 className="text-base font-semibold text-[#1D1D1F] flex items-center gap-2">
                       <Target className="w-5 h-5 text-[#0071E3]" />
-                      <span>Verified ATS Job Openings</span>
+                      <span>Job Openings</span>
                     </h2>
                     <p className="text-xs text-[#6E6E73] mt-0.5">
-                      Real-time career board openings with ATS match scoring and 1-click candidate form filling.
+                      Openings collected from employers&apos; own career sites. Without a location, results are for India and remote work open to India.
                     </p>
                   </div>
 
@@ -2378,20 +2006,34 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         onChange={(e) => setSearchQuery(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            fetchLiveJobs(profile, searchQuery);
+                            fetchLiveJobs();
                           }
                         }}
                         className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-60 sm:w-72 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
+                    <div className="relative">
+                      <MapPin className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+                      <input
+                        type="text"
+                        aria-label="Location"
+                        placeholder="City, country, Remote or Anywhere"
+                        value={locationQuery}
+                        onChange={(e) => setLocationQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") fetchLiveJobs();
+                        }}
+                        className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-44 sm:w-52 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
+                      />
+                    </div>
                     <button
-                      onClick={() => fetchLiveJobs(profile, searchQuery)}
+                      onClick={() => fetchLiveJobs()}
                       disabled={loadingJobs}
                       className="px-4 py-2 text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white rounded-full transition flex items-center gap-1.5 cursor-pointer shadow-none disabled:opacity-50"
-                      title="Trigger real-time live search across ATS boards"
+                      title="Search all openings"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${loadingJobs ? "animate-spin" : ""}`} />
-                      <span>Search ATS</span>
+                      <span>Search</span>
                     </button>
                   </div>
                 </div>
@@ -2400,9 +2042,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   <span className="text-[#6E6E73] font-medium">Filter:</span>
                   {[
                     { id: "ALL", label: "All Openings" },
-                    { id: "TIER_1_MNC", label: "Tier 1 MNCs" },
-                    { id: "TIER_2_UNICORN", label: "Semi-MNCs & Unicorns" },
-                    { id: "REMOTE", label: "Remote Tech" },
+                    { id: "TIER_1_MNC", label: "MNCs" },
+                    { id: "TIER_2_UNICORN", label: "Semi-MNCs" },
+                    { id: "REMOTE", label: "Remote" },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -2418,7 +2060,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   ))}
 
                   <div className="ml-auto text-[11px] text-[#6E6E73] font-mono">
-                    Showing <strong className="text-[#1D1D1F]">{filteredJobs.length}</strong> matching positions
+                    Showing <strong className="text-[#1D1D1F]">{Math.min(visibleJobs, filteredJobs.length)}</strong> of the {filteredJobs.length} best matches
                   </div>
                 </div>
               </div>
@@ -2428,8 +2070,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 {loadingJobs ? (
                   <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center space-y-3 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                     <Loader2 className="w-8 h-8 text-[#0071E3] animate-spin mx-auto" />
-                    <p className="text-sm font-semibold text-[#1D1D1F]">Searching live ATS job boards...</p>
-                    <p className="text-xs text-[#6E6E73]">Querying real-time openings across Greenhouse, Lever, Ashby, and Workday</p>
+                    <p className="text-sm font-semibold text-[#1D1D1F]">Searching openings...</p>
+                    <p className="text-xs text-[#6E6E73]">Google, Microsoft, Amazon, Apple, Workday employers, Greenhouse, Lever, Ashby and more</p>
+                  </div>
+                ) : jobsError ? (
+                  <div role="alert" className="bg-white rounded-2xl border border-[#D93025]/25 p-8 text-center space-y-3">
+                    <p className="text-sm font-semibold text-[#1D1D1F]">{jobsError}</p>
+                    <button onClick={() => fetchLiveJobs()} className="text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white px-4 py-2 rounded-full transition cursor-pointer">Try again</button>
                   </div>
                 ) : filteredJobs.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center space-y-3 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
@@ -2437,7 +2084,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     <p className="text-sm font-semibold text-[#1D1D1F]">No openings match your current search criteria</p>
                     <p className="text-xs text-[#6E6E73] max-w-sm mx-auto">Try clearing your keyword filter or search across all verified openings.</p>
                     <button
-                      onClick={() => { setSearchQuery(""); setCategoryFilter("ALL"); fetchLiveJobs(profile, ""); }}
+                      onClick={() => { setSearchQuery(""); setLocationQuery(""); setCategoryFilter("ALL"); fetchLiveJobs("", ""); }}
                       className="text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white px-4 py-2 rounded-full transition cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -2445,7 +2092,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     </button>
                   </div>
                 ) : (
-                  filteredJobs.slice(0, 40).map((job) => (
+                  filteredJobs.slice(0, visibleJobs).map((job) => (
                   <div
                     key={job.id}
                     className="bg-white rounded-2xl border border-[#E5E7EB] hover:border-[#0071E3]/40 p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.04)] transition flex flex-col md:flex-row md:items-center justify-between gap-4 group"
@@ -2546,6 +2193,11 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </div>
                 ))
               )}
+                {!loadingJobs && !jobsError && filteredJobs.length > visibleJobs && (
+                  <button onClick={() => setVisibleJobs((count) => count + 40)} className="mx-auto block rounded-full border border-[#D2D2D7] bg-white px-5 py-2 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7]">
+                    Show more
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -2652,7 +2304,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
                           <div className="text-[11px] text-[#6E6E73] flex flex-wrap items-center gap-2">
                             <span className={app.status === "RUNNING" ? "text-[#0071E3] font-medium" : app.status === "SUBMITTED" ? "text-[#248A3D] font-medium" : ""}>
-                              {app.step || (app.status === "QUEUED" ? "Awaiting 4s ATS rate-limit delay slot" : "Application in queue")}
+                              {app.step || (app.status === "QUEUED" ? "Waiting for its turn" : "Application in queue")}
                             </span>
                             <span>•</span>
                             <span className="font-mono text-[#6E6E73]">{app.time}</span>
@@ -2670,30 +2322,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         <div className="flex items-center gap-2">
                           {app.status === "NEEDS_INTERVENTION" && (
                             <button
-                              onClick={() => {
-                                setSecurityModal({
-                                  job: app,
-                                  applicationId: app.id,
-                                  type: "SECURITY_CHALLENGE",
-                                  reason: app.reason || "Verification required on employer portal",
-                                  checkpointUrl: app.canonicalUrl,
-                                });
-                              }}
+                              onClick={() => router.push(`/checkpoint/${app.id}`)}
                               className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-4 py-2 rounded-full text-xs transition cursor-pointer flex items-center gap-1.5 shadow-none"
                             >
                               <ShieldAlert className="w-3.5 h-3.5" />
                               <span>Verify & Resume</span>
                             </button>
                           )}
-
-                          <button
-                            onClick={() => handleSendNotificationEmail(app)}
-                            className="text-xs bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] px-3.5 py-2 rounded-full border border-[#E5E7EB] transition flex items-center gap-1 font-medium"
-                            title="Email status update"
-                          >
-                            <Mail className="w-3.5 h-3.5 text-[#6E6E73]" />
-                            <span>Notify</span>
-                          </button>
 
                           {app.canonicalUrl && (
                             <a
@@ -2722,7 +2357,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 {
                   id: "primary-candidate-cv",
                   name: file ? file.name : "Candidate_CV.pdf",
-                  roleFocus: profile.currentTitle || "Full Stack Software Engineer",
+                  roleFocus: profile.currentTitle,
                   updatedAt: "Active",
                   fileSize: file ? file.size : "184 KB",
                   isDefault: true,
@@ -2874,10 +2509,11 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     <div>
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Gender Identity</label>
                       <select
-                        value={profile.gender || "Male"}
+                        value={profile.gender || ""}
                         onChange={(e) => setProfile({ ...profile, gender: e.target.value })}
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       >
+                        <option value="">Not answered</option>
                         <option value="Male">Male</option>
                         <option value="Female">Female</option>
                         <option value="Non-Binary">Non-Binary</option>
@@ -2888,10 +2524,11 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     <div>
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Pronouns</label>
                       <select
-                        value={profile.pronouns || "He/Him"}
+                        value={profile.pronouns || ""}
                         onChange={(e) => setProfile({ ...profile, pronouns: e.target.value })}
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       >
+                        <option value="">Not answered</option>
                         <option value="He/Him">He / Him</option>
                         <option value="She/Her">She / Her</option>
                         <option value="They/Them">They / Them</option>
@@ -2903,7 +2540,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Nationality / Citizenship</label>
                       <input
                         type="text"
-                        value={profile.nationality || "Indian"}
+                        value={profile.nationality || ""}
                         onChange={(e) => setProfile({ ...profile, nationality: e.target.value })}
                         placeholder="e.g. Indian, American"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
@@ -2932,18 +2569,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
-
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Apartment / Suite / Unit (Line 2)</label>
-                      <input
-                        type="text"
-                        value={profile.addressLine2 || ""}
-                        onChange={(e) => setProfile({ ...profile, addressLine2: e.target.value })}
-                        placeholder="Apt, Suite, Floor (Optional)"
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      />
-                    </div>
-
                     <div>
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">City / Municipality *</label>
                       <input
@@ -2981,7 +2606,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Country *</label>
                       <input
                         type="text"
-                        value={profile.country || "India"}
+                        value={profile.country || ""}
                         onChange={(e) => setProfile({ ...profile, country: e.target.value })}
                         placeholder="e.g. India, United States"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
@@ -3039,8 +2664,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           min="0"
                           max="50"
                           step="0.5"
-                          value={profile.yearsOfExperience}
-                          onChange={(e) => setProfile({ ...profile, yearsOfExperience: Number(e.target.value) })}
+                          value={profile.yearsOfExperience ?? ""}
+                          onChange={(e) => setProfile({ ...profile, yearsOfExperience: e.target.value === "" ? null : Number(e.target.value) })}
                           className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 font-mono transition"
                         />
                       </div>
@@ -3051,8 +2676,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           type="number"
                           min="0"
                           max="180"
-                          value={profile.noticePeriodDays}
-                          onChange={(e) => setProfile({ ...profile, noticePeriodDays: Number(e.target.value) })}
+                          value={profile.noticePeriodDays ?? ""}
+                          onChange={(e) => setProfile({ ...profile, noticePeriodDays: e.target.value === "" ? null : Number(e.target.value) })}
                           className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 font-mono transition"
                         />
                       </div>
@@ -3061,7 +2686,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         <label className="block text-[#1D1D1F] mb-1.5 font-medium">Earliest Available Start Date</label>
                         <input
                           type="text"
-                          value={profile.availableStartDate || "30 days"}
+                          value={profile.availableStartDate || ""}
                           onChange={(e) => setProfile({ ...profile, availableStartDate: e.target.value })}
                           placeholder="e.g. Immediate / 15 days / 30 days"
                           className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
@@ -3071,10 +2696,11 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <div>
                         <label className="block text-[#1D1D1F] mb-1.5 font-medium">Work Mode Preference</label>
                         <select
-                          value={profile.workMode}
-                          onChange={(e) => setProfile({ ...profile, workMode: e.target.value as any })}
+                          value={profile.workMode ?? ""}
+                          onChange={(e) => setProfile({ ...profile, workMode: (e.target.value || null) as CandidateProfile["workMode"] })}
                           className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                         >
+                          <option value="">Not answered</option>
                           <option value="HYBRID">Hybrid (Office + Remote)</option>
                           <option value="REMOTE">Remote Only</option>
                           <option value="ONSITE">Onsite Office</option>
@@ -3093,38 +2719,24 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                     <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Currency</label>
-                      <select
-                        value={profile.salaryCurrency || "INR"}
-                        onChange={(e) => setProfile({ ...profile, salaryCurrency: e.target.value })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="INR">INR (₹ - Lakhs Per Annum)</option>
-                        <option value="USD">USD ($ - US Dollars)</option>
-                        <option value="EUR">EUR (€ - Euros)</option>
-                        <option value="GBP">GBP (£ - British Pounds)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Current CTC / Annual Salary</label>
+                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Current salary (₹ lakh per year)</label>
                       <input
                         type="number"
                         min="0"
-                        value={profile.currentSalaryLPA || ""}
-                        onChange={(e) => setProfile({ ...profile, currentSalaryLPA: Number(e.target.value) })}
+                        value={profile.currentSalaryLPA ?? ""}
+                        onChange={(e) => setProfile({ ...profile, currentSalaryLPA: e.target.value === "" ? null : Number(e.target.value) })}
                         placeholder="e.g. 18"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 font-mono transition"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Expected CTC / Target Salary</label>
+                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Expected salary (₹ lakh per year)</label>
                       <input
                         type="number"
                         min="0"
-                        value={profile.expectedSalaryLPA || ""}
-                        onChange={(e) => setProfile({ ...profile, expectedSalaryLPA: Number(e.target.value) })}
+                        value={profile.expectedSalaryLPA ?? ""}
+                        onChange={(e) => setProfile({ ...profile, expectedSalaryLPA: e.target.value === "" ? null : Number(e.target.value) })}
                         placeholder="e.g. 28"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 font-mono transition"
                       />
@@ -3146,95 +2758,35 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Work Authorization Status</label>
                       <input
                         type="text"
-                        value={profile.workAuthorization || "Authorized to work in India"}
+                        value={profile.workAuthorization || ""}
                         onChange={(e) => setProfile({ ...profile, workAuthorization: e.target.value })}
                         placeholder="e.g. Authorized to work without sponsorship"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Visa Sponsorship Required?</label>
-                      <select
-                        value={profile.sponsorshipRequired ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, sponsorshipRequired: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="NO">No (Do not require sponsorship)</option>
-                        <option value="YES">Yes (Require visa sponsorship)</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Visa Sponsorship Required?" value={profile.sponsorshipRequired} onChange={(value) => setProfile({ ...profile, sponsorshipRequired: value })} yes="Yes (Require visa sponsorship)" no="No (Do not require sponsorship)" />
 
                     <div>
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Current Visa / Legal Status</label>
                       <input
                         type="text"
-                        value={profile.visaStatus || "Citizen"}
+                        value={profile.visaStatus || ""}
                         onChange={(e) => setProfile({ ...profile, visaStatus: e.target.value })}
                         placeholder="e.g. Citizen, Permanent Resident, H-1B, OPT"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Are you at least 18 years old?</label>
-                      <select
-                        value={profile.is18OrOlder !== false ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, is18OrOlder: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="YES">Yes (18 or older)</option>
-                        <option value="NO">No</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Are you at least 18 years old?" value={profile.is18OrOlder} onChange={(value) => setProfile({ ...profile, is18OrOlder: value })} yes="Yes (18 or older)" no="No" />
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Previously employed by company?</label>
-                      <select
-                        value={profile.previousEmployee ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, previousEmployee: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="NO">No</option>
-                        <option value="YES">Yes</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Previously employed by company?" value={profile.previousEmployee} onChange={(value) => setProfile({ ...profile, previousEmployee: value })} />
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Subject to non-compete agreement?</label>
-                      <select
-                        value={profile.nonCompeteAgreement ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, nonCompeteAgreement: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="NO">No</option>
-                        <option value="YES">Yes</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Subject to non-compete agreement?" value={profile.nonCompeteAgreement} onChange={(value) => setProfile({ ...profile, nonCompeteAgreement: value })} />
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Willing to Relocate?</label>
-                      <select
-                        value={profile.willingToRelocate !== false ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, willingToRelocate: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="YES">Yes (Open to relocating)</option>
-                        <option value="NO">No (Remote / current city only)</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Willing to Relocate?" value={profile.willingToRelocate} onChange={(value) => setProfile({ ...profile, willingToRelocate: value })} yes="Yes (Open to relocating)" no="No (Remote / current city only)" />
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Willing to Travel for Work?</label>
-                      <select
-                        value={profile.willingToTravel !== false ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, willingToTravel: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="YES">Yes</option>
-                        <option value="NO">No</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Willing to Travel for Work?" value={profile.willingToTravel} onChange={(value) => setProfile({ ...profile, willingToTravel: value })} />
                   </div>
                 </div>
 
@@ -3248,29 +2800,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Protected Veteran Status</label>
-                      <select
-                        value={profile.veteran ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, veteran: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="NO">No, I am not a protected veteran</option>
-                        <option value="YES">Yes, I am a protected veteran</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Protected Veteran Status" value={profile.veteran} onChange={(value) => setProfile({ ...profile, veteran: value })} yes="Yes, I am a protected veteran" no="No, I am not a protected veteran" />
 
-                    <div>
-                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Disability Status</label>
-                      <select
-                        value={profile.disability ? "YES" : "NO"}
-                        onChange={(e) => setProfile({ ...profile, disability: e.target.value === "YES" })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                      >
-                        <option value="NO">No, I do not have a disability</option>
-                        <option value="YES">Yes, I have a disability (or have had one in the past)</option>
-                      </select>
-                    </div>
+                    <DeclarationSelect label="Disability Status" value={profile.disability} onChange={(value) => setProfile({ ...profile, disability: value })} yes="Yes, I have a disability (or have had one in the past)" no="No, I do not have a disability" />
                   </div>
                 </div>
 
@@ -3291,7 +2823,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         type="text"
                         value={profile.institution || ""}
                         onChange={(e) => setProfile({ ...profile, institution: e.target.value })}
-                        placeholder="e.g. Pandit Deendayal Energy University, Gandhinagar"
+                        placeholder="e.g. Your university"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
@@ -3311,7 +2843,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Graduation Year</label>
                       <input
                         type="text"
-                        value={profile.graduationYear || "2024"}
+                        value={profile.graduationYear || ""}
                         onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
                         placeholder="e.g. 2024"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 font-mono transition"
@@ -3322,7 +2854,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Grade / CGPA</label>
                       <input
                         type="text"
-                        value={profile.grade || "8.8 CGPA"}
+                        value={profile.grade || ""}
                         onChange={(e) => setProfile({ ...profile, grade: e.target.value })}
                         placeholder="e.g. 8.8 CGPA"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
@@ -3368,7 +2900,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         value={profile.portfolio}
                         onChange={(e) => setProfile({ ...profile, portfolio: e.target.value })}
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
-                        placeholder="https://rudra.dev"
+                        placeholder="https://example.com"
                       />
                     </div>
 
@@ -3458,6 +2990,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </div>
                 </div>
 
+                <EmailUpdates />
+
                 {/* Footer Save Button */}
                 <div className="pt-6 border-t border-[#E5E7EB] flex items-center justify-between">
                   <span className="text-[11px] text-[#6E6E73]">
@@ -3489,7 +3023,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           {(currentTab === "reviews" || currentTab === "interventions") && (
             <InterventionsHub
               applications={applications}
-              onResolveCheckpoint={handleResolveCheckpoint}
               onRefresh={fetchBackendApplications}
               onOpenDirectCheckpoint={(appId) => router.push(`/checkpoint/${appId}`)}
             />
@@ -3634,216 +3167,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </>
                 )}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: HUMAN-IN-THE-LOOP CHECKPOINT */}
-      {securityModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-2xl max-h-[90vh] bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl p-6 space-y-4 text-xs animate-in zoom-in-95 duration-150 overflow-y-auto text-[#1D1D1F]">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E7EB]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#FF9500]/10 text-[#C97700] border border-[#FF9500]/25 flex items-center justify-center shrink-0">
-                  <ShieldAlert className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-[#1D1D1F] flex items-center gap-2">
-                    <span>Action Required: {securityModal.job.company}</span>
-                    <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 font-semibold">
-                      Step Paused
-                    </span>
-                  </h3>
-                  <p className="text-[11px] text-[#6E6E73]">
-                    {securityModal.job.title} • {securityModal.job.location}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setSecurityModal(null)}
-                className="text-[#6E6E73] hover:text-[#1D1D1F] p-1.5 rounded-full hover:bg-[#F5F5F7] transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Progress Bar Callout */}
-            <div className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#0071E3] font-semibold flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#FF9500] animate-pulse"></span>
-                  <span>Application Paused at Verification Gate</span>
-                </span>
-                <span className="text-[#248A3D] font-mono font-medium flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#248A3D]" />
-                  50%+ Completed (Core Data Pre-filled)
-                </span>
-              </div>
-              <div className="w-full bg-[#E5E7EB] h-2 rounded-full overflow-hidden">
-                <div className="bg-[#0071E3] h-full w-1/2 rounded-full"></div>
-              </div>
-            </div>
-
-            {/* 1. DATA ALREADY AUTO-FILLED BY JOBPILOT AI */}
-            <div className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#1D1D1F] flex items-center gap-1.5">
-                  <Check className="w-3.5 h-3.5 text-[#248A3D]" />
-                  <span>1. Data Already Auto-Filled by JobPilot (Pre-filled & Saved)</span>
-                </span>
-                <span className="text-[10px] font-mono text-[#248A3D] bg-[#34C759]/10 px-2.5 py-0.5 rounded-full border border-[#34C759]/20 font-semibold">
-                  Ready & Attached
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Candidate Name:</span>
-                  <span className="text-[#1D1D1F] font-medium flex items-center gap-1">
-                    <Check className="w-3 h-3 text-[#248A3D]" />
-                    {profile.firstName} {profile.lastName}
-                  </span>
-                </div>
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Email Address:</span>
-                  <span className="text-[#1D1D1F] font-medium flex items-center gap-1">
-                    <Check className="w-3 h-3 text-[#248A3D]" />
-                    {profile.email}
-                  </span>
-                </div>
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Phone Number:</span>
-                  <span className="text-[#1D1D1F] font-medium flex items-center gap-1">
-                    <Check className="w-3 h-3 text-[#248A3D]" />
-                    {profile.phone || "+91 98765 43210"}
-                  </span>
-                </div>
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Target Location:</span>
-                  <span className="text-[#1D1D1F] font-medium flex items-center gap-1">
-                    <Check className="w-3 h-3 text-[#248A3D]" />
-                    {profile.city || "Bengaluru"}, India
-                  </span>
-                </div>
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Tailored Resume:</span>
-                  <span className="text-[#0071E3] font-medium flex items-center gap-1">
-                    <FileText className="w-3 h-3 text-[#0071E3]" />
-                    Tailored ATS Resume (PDF)
-                  </span>
-                </div>
-                <div className="bg-white border border-[#E5E7EB] rounded-lg p-2.5 flex items-center justify-between">
-                  <span className="text-[#6E6E73]">Synced Profiles:</span>
-                  <span className="text-[#248A3D] font-medium flex items-center gap-1">
-                    <ExternalLink className="w-3 h-3" />
-                    LinkedIn & GitHub Verified
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. REMAINING DETAILS REQUIRED TO COMPLETE & SUBMIT */}
-            <div className="bg-[#F5F5F7] border border-[#FF9500]/30 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#C97700] flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-[#C97700]" />
-                  <span>2. Remaining Information Required from You (Action Needed)</span>
-                </span>
-                <span className="text-[10px] font-mono text-[#C97700] bg-[#FF9500]/15 px-2.5 py-0.5 rounded-full border border-[#FF9500]/30 font-semibold">
-                  1-2 Min Action
-                </span>
-              </div>
-
-              {securityModal.reason && (
-                <div className="text-[11px] text-[#C97700] leading-relaxed bg-[#FF9500]/10 border border-[#FF9500]/20 rounded-lg p-2.5">
-                  <strong className="text-[#C97700]">Checkpoint Reason:</strong> {securityModal.reason}
-                </div>
-              )}
-
-              {/* Form Questions */}
-              <div className="space-y-2.5">
-                {((securityModal.questions && securityModal.questions.length > 0) ? securityModal.questions : [
-                  { selector: "work_authorization", label: "Are you legally authorized to work in India?", hint: "Yes", type: "select" },
-                  { selector: "earliest_start_date", label: "Earliest Available Start Date", hint: "Immediate / Within 2 weeks", type: "text" },
-                  { selector: "notice_period", label: "Notice Period / Availability", hint: "Immediate / Currently Available", type: "text" },
-                  { selector: "expected_stipend", label: "Expected Monthly Stipend (INR)", hint: "₹45,000 - ₹65,000 / As per company standard", type: "text" },
-                ]).map((q, idx) => (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <label className="text-[#1D1D1F] font-medium">{q.label || q.selector}</label>
-                      <span className="text-[#6E6E73] font-mono text-[10px]">{q.hint ? `e.g. ${q.hint}` : "Required"}</span>
-                    </div>
-                    {q.type === "select" || q.selector.includes("work_authorization") ? (
-                      <select
-                        value={verificationAnswers[q.selector] || "Yes"}
-                        onChange={(e) => setVerificationAnswers({ ...verificationAnswers, [q.selector]: e.target.value })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 text-xs cursor-pointer transition"
-                      >
-                        <option value="Yes">Yes, legally authorized to work in India</option>
-                        <option value="No">No, require sponsorship</option>
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        placeholder={q.hint || "Enter response"}
-                        value={verificationAnswers[q.selector] ?? (q.selector === "notice_period" ? "Immediate / Currently Available" : q.selector === "earliest_start_date" ? "Immediate" : q.selector === "expected_stipend" ? "₹45,000 - ₹65,000 / Standard" : "")}
-                        onChange={(e) => setVerificationAnswers({ ...verificationAnswers, [q.selector]: e.target.value })}
-                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3 py-2 text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 text-xs transition"
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {/* Verification / Security Checkpoint Link & Checkbox */}
-              {securityModal.checkpointUrl && (
-                <div className="pt-2 border-t border-[#E5E7EB] space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[#1D1D1F] font-medium">Official Employer Verification Portal:</span>
-                    <a
-                      href={securityModal.checkpointUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[#0071E3] hover:text-[#0066CC] underline font-mono inline-flex items-center gap-1 font-semibold"
-                    >
-                      Open Portal Checkpoint <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <label className="flex items-center gap-2 cursor-pointer text-[11px] text-[#1D1D1F] bg-white p-2.5 rounded-lg border border-[#E5E7EB]">
-                    <input
-                      type="checkbox"
-                      checked={verificationAnswers["security_checkpoint_verified"] !== false}
-                      onChange={(e) => setVerificationAnswers({ ...verificationAnswers, security_checkpoint_verified: e.target.checked })}
-                      className="rounded border-[#E5E7EB] text-[#0071E3] focus:ring-[#0071E3] w-3.5 h-3.5"
-                    />
-                    <span>I have completed the verification checkpoint / CAPTCHA on the employer portal</span>
-                  </label>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer / Submit Button */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-[#E5E7EB]">
-              <div className="text-[11px] text-[#6E6E73] text-left">
-                Submitting will immediately resume the session and finish submission.
-              </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                <button
-                  onClick={() => setSecurityModal(null)}
-                  className="px-4 py-2 text-[#6E6E73] hover:text-[#1D1D1F] text-xs font-medium rounded-full hover:bg-[#F5F5F7] transition cursor-pointer"
-                >
-                  Dismiss
-                </button>
-                <button
-                  onClick={() => handleResolveCheckpoint(securityModal.applicationId || securityModal.job.id, verificationAnswers)}
-                  className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-5 py-2.5 rounded-full flex items-center justify-center gap-2 transition cursor-pointer shadow-none text-xs"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>Submit Remaining Details & Resume Execution</span>
-                </button>
-              </div>
             </div>
           </div>
         </div>
