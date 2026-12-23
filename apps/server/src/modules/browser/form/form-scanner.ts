@@ -69,6 +69,13 @@ function scanDocument(): FormField[] {
             .map((id) => rootOf(element).querySelector(`#${CSS.escape(id)}`)?.textContent ?? "").join(" "));
     const textWithoutControls = (element: Element): string => {
         const copy = element.cloneNode(true) as Element;
+        // Messages that are not shown, such as "No results", are not part of the label.
+        if (isVisible(element)) {
+            const copies = Array.from(copy.querySelectorAll("*"));
+            Array.from(element.querySelectorAll("*")).forEach((node, index) => {
+                if (getComputedStyle(node).display === "none") copies[index]!.remove();
+            });
+        }
         copy.querySelectorAll("input, select, textarea, button, script, style, [role=listbox], [role=option], svg").forEach((node) => node.remove());
         return clean(copy.textContent);
     };
