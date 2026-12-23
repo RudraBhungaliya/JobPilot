@@ -82,7 +82,8 @@ export function matchOption(answer: string, options: FormFieldOption[]): FormFie
 /** Finds every option named in a list such as "TypeScript, PostgreSQL". */
 export function matchOptions(answer: string, options: FormFieldOption[]): FormFieldOption[] {
     const whole = options.find((option) => normalizeLabel(option.label) === normalizeLabel(answer));
-    const parts = whole ? [answer] : answer.split(/[,;\n]+/);
+    // Choices can contain commas themselves, so a semicolon takes precedence.
+    const parts = whole ? [answer] : answer.split(/[;\n]/.test(answer) ? /[;\n]+/ : /,+/);
     return [...new Set(parts.map((part) => matchOption(part, options)).filter((option) => option !== null))];
 }
 

@@ -83,8 +83,29 @@ class ApplicationController {
 
         return res.status(200).json({
             success: true,
-            data: application,
+            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId) },
         });
+    }
+
+    /** Where the application stopped and what the candidate can do about it. */
+    private async describeCheckpoint(applicationId: string, userId: string) {
+        const { default: humanActionService } = await import("../human-action/human-action.service.js");
+        const [checkpoint, [pending]] = await Promise.all([
+            checkpoints.load(applicationId),
+            humanActionService.getPendingActions(userId, applicationId),
+        ]);
+        if (!checkpoint && !pending) return null;
+        return {
+            kind: checkpoint?.kind ?? null,
+            reason: checkpoint?.reason ?? null,
+            url: checkpoint?.url ?? null,
+            step: checkpoint?.step ?? null,
+            pausedAt: checkpoint?.pausedAt ?? null,
+            answers: checkpoint?.answers ?? {},
+            questions: pending?.questions ?? [],
+            // Before the form is opened there is nothing to show in a window.
+            liveBrowserAvailable: checkpoint !== null && applyService.canOpenLiveBrowser(),
+        };
     }
 
     async update(
@@ -324,29 +345,6 @@ class ApplicationController {
                 message: error.message || "Failed to resolve checkpoint.",
             });
         }
-    }
-
-    /** Where the application stopped and what the candidate can do about it. */
-    async getCheckpoint(req: Request, res: Response) {
-        const id = String(req.params.id);
-        const application = await applicationService.getApplication(id);
-        if (!application || application.userId !== req.user.id) return res.status(404).json({ success: false, message: "Application not found." });
-
-        const checkpoint = await checkpoints.load(id);
-        return res.status(200).json({
-            success: true,
-            data: checkpoint && {
-                kind: checkpoint.kind,
-                reason: checkpoint.reason,
-                url: checkpoint.url,
-                step: checkpoint.step,
-                answers: checkpoint.answers,
-                pausedAt: checkpoint.pausedAt,
-                submitAttempted: checkpoint.submitAttempted,
-                liveBrowserAvailable: applyService.canOpenLiveBrowser(),
-                pageIsOpen: applyService.isHeld(id),
-            },
-        });
     }
 
     async openLiveBrowser(req: Request, res: Response) {
