@@ -274,7 +274,8 @@ export async function collectBoard(board: JobBoardDefinition, options: CollectOp
                     locations: [job.categories?.location, ...(job.categories?.allLocations ?? [])],
                     remote: job.workplaceType === "remote",
                     workMode: job.workplaceType,
-                    description: [job.descriptionPlain, ...lists, job.additionalPlain].filter(Boolean).join("\n\n"),
+                    // Some postings only have the HTML version.
+                    description: [job.descriptionPlain || htmlToText(job.description ?? ""), ...lists, job.additionalPlain || htmlToText(job.additional ?? "")].filter(Boolean).join("\n\n"),
                     salaryText: pay?.min && pay?.max ? money(pay.min, pay.max, pay.currency ?? "", pay.interval ? ` (${pay.interval.replace(/-/g, " ")})` : "") : null,
                     publishedAt: job.createdAt,
                 };

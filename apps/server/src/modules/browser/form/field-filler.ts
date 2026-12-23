@@ -44,7 +44,7 @@ function requireOption(answer: string, options: FormFieldOption[]): FormFieldOpt
 }
 
 async function visibleOptions(page: FormPage): Promise<Array<{ option: FormFieldOption; control: Locator }>> {
-    const controls = page.locator("[role=option]:visible, [role=listbox]:visible li:visible, .pac-item:visible");
+    const controls = page.locator("[role=option]:visible, [role=listbox]:visible li:visible, .pac-item:visible, .dropdown-results > *:visible");
     const labels = await controls.allInnerTexts();
     return labels.slice(0, 300)
         .map((text, index) => ({ option: { label: text.replace(/\s+/g, " ").trim(), value: "" }, control: controls.nth(index) }))

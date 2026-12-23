@@ -77,6 +77,8 @@ const pool = new pg.Pool({
     connectionString,
     max: parseInt(process.env.PG_POOL_MAX || "10", 10),
     idleTimeoutMillis: 30000,
+    // Finished scripts and tests exit at once instead of after the idle time.
+    allowExitOnIdle: true,
     connectionTimeoutMillis: 10000,
 });
 pool.on("error", (err) => {
