@@ -14,6 +14,8 @@ import {
   Layers,
 } from "lucide-react";
 
+import { historyEntry } from "@/lib/history-entry";
+
 export interface PreApplyProfileData {
   firstName: string;
   lastName: string;
@@ -29,7 +31,7 @@ export interface PreApplyProfileData {
   // Experience
   currentTitle: string;
   currentCompany: string;
-  yearsOfExperience: number;
+  yearsOfExperience: number | null;
   experienceDescription: string;
   // Skills & Links
   skills: string[];
@@ -37,10 +39,10 @@ export interface PreApplyProfileData {
   github: string;
   portfolio: string;
   // Preferences
-  workMode: "REMOTE" | "HYBRID" | "ONSITE";
-  noticePeriodDays: number;
+  workMode: "REMOTE" | "HYBRID" | "ONSITE" | null;
+  noticePeriodDays: number | null;
   workAuthorization: string;
-  sponsorshipRequired: boolean;
+  sponsorshipRequired: boolean | null;
 }
 
 interface PreApplyProfileModalProps {
@@ -72,38 +74,40 @@ function buildInitialProfileData(profile: any): PreApplyProfileData {
   return {
     firstName: profile?.firstName || "",
     lastName: profile?.lastName || "",
-    email: profile?.email || "rudrabhungaliya@gmail.com",
+    email: profile?.email || "",
     phone: profile?.phone || "",
-    city: profile?.city || "Ahmedabad",
-    country: profile?.country || "India",
-    institution: firstEdu?.institution || profile?.institution || "Pandit Deendayal Energy University, Gandhinagar",
-    highestDegree: firstEdu?.degree || profile?.highestDegree || "B.Tech Computer Science & Engineering (CSE '28)",
-    fieldOfStudy: firstEdu?.fieldOfStudy || profile?.fieldOfStudy || "Computer Science and Engineering",
-    graduationYear: profile?.graduationYear || "2028",
-    currentTitle: firstExp?.title || profile?.currentTitle || "SDE Intern",
-    currentCompany: firstExp?.company || profile?.currentCompany || "nopCypher",
-    yearsOfExperience: typeof profile?.yearsOfExperience === "number" ? profile.yearsOfExperience : 0.5,
-    experienceDescription: firstExp?.description || profile?.experienceDescription || "SDE Intern @nopCypher",
-    skills: skillsList.length > 0 ? skillsList : ["TypeScript", "React", "Node.js", "Next.js", "PostgreSQL", "C++"],
-    linkedin: profile?.linkedin || "https://linkedin.com/in/rudrabhungaliya",
-    github: profile?.github || "https://github.com/RudraBhungaliya",
-    portfolio: profile?.portfolio || "https://rudra.dev",
-    workMode: profile?.workMode || "HYBRID",
-    noticePeriodDays: profile?.noticePeriodDays || 30,
-    workAuthorization: profile?.workAuthorization || "Authorized to work in India",
-    sponsorshipRequired: profile?.sponsorshipRequired || false,
+    city: profile?.city || "",
+    country: profile?.country || "",
+    institution: firstEdu?.institution || profile?.institution || "",
+    highestDegree: firstEdu?.degree || profile?.highestDegree || "",
+    fieldOfStudy: firstEdu?.fieldOfStudy || profile?.fieldOfStudy || "",
+    graduationYear: profile?.graduationYear || "",
+    currentTitle: firstExp?.title || profile?.currentTitle || "",
+    currentCompany: firstExp?.company || profile?.currentCompany || "",
+    yearsOfExperience: typeof profile?.yearsOfExperience === "number" ? profile.yearsOfExperience : null,
+    experienceDescription: firstExp?.description || profile?.experienceDescription || "",
+    skills: skillsList,
+    linkedin: profile?.linkedin || "",
+    github: profile?.github || "",
+    portfolio: profile?.portfolio || "",
+    workMode: profile?.workMode ?? null,
+    noticePeriodDays: profile?.noticePeriodDays ?? null,
+    workAuthorization: profile?.workAuthorization || "",
+    sponsorshipRequired: profile?.sponsorshipRequired ?? null,
   };
 }
 
-export function PreApplyProfileModal({
-  isOpen,
+export function PreApplyProfileModal(props: PreApplyProfileModalProps) {
+  // Mounting on open also resets the form to the current profile.
+  return props.isOpen ? <PreApplyProfileForm {...props} /> : null;
+}
+
+function PreApplyProfileForm({
   onClose,
   profile,
   targetJob,
   onConfirmApply,
 }: PreApplyProfileModalProps) {
-  if (!isOpen) return null;
-
   const [formData, setFormData] = useState<PreApplyProfileData>(() =>
     buildInitialProfileData(profile)
   );
@@ -133,7 +137,7 @@ export function PreApplyProfileModal({
       };
 
       // 1. Sync full profile with PostgreSQL backend
-      await fetch("/api/v1/profile", {
+      const saved = await fetch("/api/v1/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -157,9 +161,6 @@ export function PreApplyProfileModal({
           address: profile?.address || undefined,
           state: profile?.state || undefined,
           zipCode: profile?.zipCode || undefined,
-          is18OrOlder: profile?.is18OrOlder ?? true,
-          previousEmployee: profile?.previousEmployee ?? false,
-          nonCompeteAgreement: profile?.nonCompeteAgreement ?? false,
           veteran: profile?.veteran,
           disability: profile?.disability,
           gender: profile?.gender,
@@ -167,22 +168,26 @@ export function PreApplyProfileModal({
           skills: finalProfileData.skills.map((name) => ({ name })),
           educations: [
             {
+              ...historyEntry(profile?.educations?.[0]),
               institution: finalProfileData.institution,
               degree: finalProfileData.highestDegree,
-              fieldOfStudy: finalProfileData.fieldOfStudy,
-              currentlyStudying: true,
+              fieldOfStudy: finalProfileData.fieldOfStudy || undefined,
             },
+            ...(profile?.educations ?? []).slice(1).map(historyEntry),
           ],
           experiences: [
             {
+              ...historyEntry(profile?.experiences?.[0]),
               company: finalProfileData.currentCompany,
               title: finalProfileData.currentTitle,
-              description: finalProfileData.experienceDescription || `${finalProfileData.currentTitle} at ${finalProfileData.currentCompany}`,
-              currentlyWorking: true,
+              description: finalProfileData.experienceDescription || undefined,
             },
+            ...(profile?.experiences ?? []).slice(1).map(historyEntry),
           ],
         }),
       });
+
+      if (!saved.ok) throw new Error((await saved.json().catch(() => null))?.message || "Your profile could not be saved.");
 
       // 2. Trigger apply callback with updated profile
       await onConfirmApply(finalProfileData);
@@ -323,7 +328,7 @@ export function PreApplyProfileModal({
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Pandit Deendayal Energy University, Gandhinagar"
+                  placeholder="e.g. Your university"
                   value={formData.institution}
                   onChange={(e) => setFormData({ ...formData, institution: e.target.value })}
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
@@ -403,7 +408,7 @@ export function PreApplyProfileModal({
                   <label className="text-[#1D1D1F] block mb-1.5 font-medium">Company Name *</label>
                   <input
                     type="text"
-                    placeholder="e.g. nopCypher"
+                    placeholder="e.g. Your employer"
                     value={formData.currentCompany}
                     onChange={(e) => setFormData({ ...formData, currentCompany: e.target.value })}
                     className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
@@ -419,8 +424,8 @@ export function PreApplyProfileModal({
                   step="0.5"
                   min="0"
                   max="40"
-                  value={formData.yearsOfExperience}
-                  onChange={(e) => setFormData({ ...formData, yearsOfExperience: Number(e.target.value) })}
+                  value={formData.yearsOfExperience ?? ""}
+                  onChange={(e) => setFormData({ ...formData, yearsOfExperience: e.target.value === "" ? null : Number(e.target.value) })}
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                 />
               </div>
@@ -431,7 +436,7 @@ export function PreApplyProfileModal({
                 </label>
                 <textarea
                   rows={3}
-                  placeholder="e.g. SDE Intern @nopCypher. Working on full-stack web applications, TypeScript backend services, and automated distributed pipelines."
+                  placeholder="e.g. Working on full-stack web applications, TypeScript backend services, and automated distributed pipelines."
                   value={formData.experienceDescription}
                   onChange={(e) => setFormData({ ...formData, experienceDescription: e.target.value })}
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] placeholder:text-[#6E6E73] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none resize-none transition"
@@ -553,10 +558,11 @@ export function PreApplyProfileModal({
                 <div>
                   <label className="text-[#1D1D1F] block mb-1.5 font-medium">Work Mode Preference</label>
                   <select
-                    value={formData.workMode}
-                    onChange={(e) => setFormData({ ...formData, workMode: e.target.value as any })}
+                    value={formData.workMode ?? ""}
+                    onChange={(e) => setFormData({ ...formData, workMode: (e.target.value || null) as any })}
                     className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   >
+                    <option value="">Not answered</option>
                     <option value="HYBRID">Hybrid</option>
                     <option value="REMOTE">Remote</option>
                     <option value="ONSITE">On-Site</option>
@@ -566,8 +572,8 @@ export function PreApplyProfileModal({
                   <label className="text-[#1D1D1F] block mb-1.5 font-medium">Notice Period (Days)</label>
                   <input
                     type="number"
-                    value={formData.noticePeriodDays}
-                    onChange={(e) => setFormData({ ...formData, noticePeriodDays: Number(e.target.value) })}
+                    value={formData.noticePeriodDays ?? ""}
+                    onChange={(e) => setFormData({ ...formData, noticePeriodDays: e.target.value === "" ? null : Number(e.target.value) })}
                     className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-[#1D1D1F] focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 outline-none transition"
                   />
                 </div>
