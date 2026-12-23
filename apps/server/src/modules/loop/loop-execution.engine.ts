@@ -207,7 +207,11 @@ export class LoopExecutionEngine {
         });
 
         if (existingJob) {
-          continue; // Already persisted; skip to avoid duplicates
+          // Saved by an earlier search. Linked, so that this loop can use it too.
+          if (!existingJob.tags.includes(loop.name)) {
+            await prisma.job.update({ where: { id: existingJob.id }, data: { tags: { push: loop.name } } });
+          }
+          continue;
         }
 
         // Find or create the real Company record

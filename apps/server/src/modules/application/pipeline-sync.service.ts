@@ -98,7 +98,9 @@ export class PipelineSyncService {
         existingApp.status === "RUNNING" ||
         existingApp.status === "SUBMITTING" ||
         existingApp.status === "SUBMITTED" ||
-        existingApp.status === "APPLIED"
+        existingApp.status === "APPLIED" ||
+        // A search must not bring back what was removed; the candidate still can.
+        (existingApp.status === "ARCHIVED" && input.loopId)
       ) {
         return {
           applicationId: existingApp.id,
