@@ -307,6 +307,11 @@ model Profile {
   middleName String?
   lastName   String
 
+  preferredName String?
+  pronouns      String?
+
+  availableStartDate String?
+
   email String?
   phone String?
 
