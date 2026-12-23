@@ -22,6 +22,9 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
       update: {},
       create: { id: userIdB, email: "bob@test.ai", password: "hash", role: "USER" },
     });
+    await prisma.resume.create({
+      data: { userId: userIdA, title: "Resume", originalName: "resume.pdf", fileUrl: "/resumes/alice.pdf", status: "READY", extractedText: "Backend engineer" },
+    });
   });
 
   t.after(async () => {
@@ -33,6 +36,11 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
   });
 
   let createdLoop: any = null;
+
+  await t.test("0. A loop needs a real resume", async () => {
+    await assert.rejects(loopService.createLoop(userIdB, { name: "No resume", targetJobTitles: ["Engineer"] } as any), /Upload a resume/);
+    assert.equal(await prisma.resume.count({ where: { userId: userIdB } }), 0);
+  });
 
   await t.test("1. Create: Search loop created with target parameters and persisted in PostgreSQL", async () => {
     createdLoop = await loopService.createLoop(userIdA, {

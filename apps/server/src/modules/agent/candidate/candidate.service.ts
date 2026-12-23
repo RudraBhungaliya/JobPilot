@@ -56,8 +56,8 @@ class CandidateService {
       firstName: profile?.firstName,
       middleName: profile?.middleName,
       lastName: profile?.lastName,
-      preferredName: profile?.firstName,
-      pronouns: profile?.gender === "Male" ? "He/Him" : profile?.gender === "Female" ? "She/Her" : null,
+      preferredName: profile?.preferredName ?? profile?.firstName,
+      pronouns: profile?.pronouns,
 
       email: resolvedEmail,
       phone: profile?.phone,
@@ -88,7 +88,7 @@ class CandidateService {
       salaryCurrency: profile?.country?.toLowerCase() === "india" ? "INR" : "USD",
 
       noticePeriod: profile?.noticePeriod,
-      availableStartDate: profile?.noticePeriod != null ? (profile.noticePeriod === 0 ? "Immediate" : `${profile.noticePeriod} days`) : null,
+      availableStartDate: profile?.availableStartDate ? profile.availableStartDate : profile?.noticePeriod != null ? (profile.noticePeriod === 0 ? "Immediate" : `${profile.noticePeriod} days`) : null,
 
       github: profile?.github,
       linkedin: profile?.linkedin,

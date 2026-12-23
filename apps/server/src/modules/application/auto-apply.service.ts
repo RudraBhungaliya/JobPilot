@@ -47,7 +47,8 @@ export class AutoApplyService {
         if (input.profileData && typeof input.profileData === "object") {
             try {
                 const { default: profileRepository } = await import("../profile/profile.repository.js");
-                await profileRepository.update(userId, input.profileData);
+                const { updateProfileSchema } = await import("../profile/profile.validators.js");
+                await profileRepository.update(userId, updateProfileSchema.parse(input.profileData));
             } catch (err) {
                 console.warn("[AutoApplyService] Failed to auto-save inline profileData:", err);
             }
@@ -77,27 +78,14 @@ export class AutoApplyService {
             throw new Error("Candidate name, email, and phone are required before queueing an application.");
         }
 
-        // Auto-heal education and experience if available in profile scalar fields
-        if ((!profile.educations || profile.educations.length === 0) && (profile as any).institution) {
-            try {
-                const newEdu = await prisma.profileEducation.create({
-                    data: {
-                        profileId: profile.id,
-                        institution: (profile as any).institution,
-                        degree: (profile as any).highestDegree || "Undergraduate Degree",
-                        currentlyStudying: true,
-                    },
-                });
-                profile.educations = [newEdu as any];
-            } catch {}
-        }
-        if ((!profile.experiences || profile.experiences.length === 0) && profile.currentCompany) {
+        // Forms ask for work history, so list the current job there too.
+        if ((!profile.experiences || profile.experiences.length === 0) && profile.currentCompany && profile.currentTitle) {
             try {
                 const newExp = await prisma.profileExperience.create({
                     data: {
                         profileId: profile.id,
                         company: profile.currentCompany,
-                        title: profile.currentTitle || "Software Engineer",
+                        title: profile.currentTitle,
                         currentlyWorking: true,
                     },
                 });
