@@ -1,27 +1,42 @@
-import type { Frame, Page } from "playwright";
+import type { Locator, Page } from "playwright";
 
-import candidateService from "../candidate/candidate.service.js";
-import candidateMapper from "../candidate/candidate.mapper.js";
-import formQuestionAIService from "../../ai/form-question-ai.service.js";
-import resumeUploadTool from "./resume-upload.tool.js";
+import logger from "../../../core/logger/logger.js";
+import { normalizeLabel } from "../../browser/form/answer-matching.js";
+import { AnswerResolver, type AnswerSource } from "../../browser/form/answer-resolver.js";
+import { fillField, UnfillableFieldError } from "../../browser/form/field-filler.js";
+import { findFormRoot, scanFields, type FormField, type FormPage } from "../../browser/form/form-scanner.js";
+import {
+    detectHumanVerification, detectSignIn, findButton, isPostingClosed, OTP_SELECTOR, type HumanVerification,
+} from "../../browser/form/page-state.js";
 import submissionVerificationTool from "./submission-verification.tool.js";
 
-export type FormPage = Page | Frame;
-
-export interface FormField {
-    selector: string;
-    name: string;
-    type: string;
-    label: string;
-    required: boolean;
-}
+export type { FormField, FormPage } from "../../browser/form/form-scanner.js";
 
 export interface FormFillResult {
     selector: string;
     name: string;
+    label?: string;
     value: string;
     filled: boolean;
+    source?: AnswerSource;
     reason?: string;
+}
+
+export interface MissingField {
+    field: FormField;
+    reason: string;
+}
+
+/** Why the application stopped. Everything except "closed" waits for the candidate. */
+export type StopKind = "challenge" | "sign_in" | "missing_fields" | "unconfirmed" | "already_applied" | "closed" | "error";
+
+export interface ApplicationProgress {
+    url: string;
+    step: number;
+    /** Label to value, for every field filled so far. One-time codes are left out. */
+    answers: Record<string, string>;
+    /** Set just before the submit button is pressed. */
+    submitAttempted: boolean;
 }
 
 export interface CompleteApplicationOptions {
@@ -34,768 +49,359 @@ export interface CompleteApplicationOptions {
         buffer?: Uint8Array;
         contentType?: string;
     };
+    coverLetter?: string;
     maxSteps?: number;
+    /** Answers restored from a checkpoint. */
+    savedAnswers?: Record<string, string>;
+    onProgress?: (progress: ApplicationProgress) => Promise<void>;
+    /** How long to wait for the employer to confirm. */
+    submitWaitMs?: number;
+    /** Fill the form but leave submitting to the candidate. */
+    fillOnly?: boolean;
 }
 
 export interface CompleteApplicationResult {
     success: boolean;
+    stop?: StopKind;
     confirmationId?: string;
     confirmationUrl?: string;
     reason?: string;
     filledCount: number;
     fillResults: FormFillResult[];
-    missingFields: { field: FormField; reason: string }[];
-    humanVerification: { detected: boolean; type?: string; message?: string };
+    missingFields: MissingField[];
+    humanVerification: HumanVerification;
 }
 
-type HumanVerificationResult = CompleteApplicationResult["humanVerification"];
+const MAX_APPLY_CLICKS = 3;
+const FILL_ROUNDS = 4;
+const SUBMIT_WAIT_MS = 20_000;
 
-const SUBMIT_SELECTOR =
-    'button[type="submit"], input[type="submit"], ' +
-    'button:has-text("Submit Application"), button:has-text("Submit Your Application"), ' +
-    'button:has-text("Send Application"), button:has-text("Submit"), ' +
-    'input[value="Submit Application" i], input[value="Submit" i], ' +
-    '[data-automation-id="submit-button"], [data-qa="btn-submit"], #submit_app';
-
-const NEXT_SELECTOR =
-    'button:has-text("Next"), button:has-text("Continue"), button:has-text("Save and Continue"), ' +
-    'button:has-text("Save & Continue"), button:has-text("Next Step"), ' +
-    'input[value="Next" i], input[value="Continue" i], ' +
-    '[data-automation-id="bottom-navigation-next-button"], [data-automation-id="pageFooterNextButton"]';
-
-const APPLY_SELECTOR =
-    'a:has-text("Apply Now"), button:has-text("Apply Now"), ' +
-    'a:has-text("Apply for this job"), button:has-text("Apply for this job"), ' +
-    'a:has-text("Apply for this role"), button:has-text("Apply for this role"), ' +
-    'a:has-text("Easy Apply"), button:has-text("Easy Apply"), ' +
-    'button:has-text("Apply Manually"), [data-automation-id="applyManually"], ' +
-    'a[href*="apply" i], button[data-automation-id*="apply" i], ' +
-    'a:has-text("Apply"), button:has-text("Apply")';
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class FormTool {
-    /**
-     * Navigates to the job URL, following redirects and clicking 'Apply' buttons if on a landing page.
-     */
-    async prepareAndNavigate(
-        page: Page,
-        targetUrl: string,
-    ): Promise<{ activePage: Page; redirectedUrl: string }> {
-        let activePage = page;
+    async prepareAndNavigate(page: Page, targetUrl: string): Promise<{ activePage: Page; redirectedUrl: string }> {
+        await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 45_000 });
+        const activePage = await this.openForm(page);
+        return { activePage, redirectedUrl: activePage.url() };
+    }
 
-        const popupPromise = page.context().waitForEvent("page", { timeout: 3000 }).catch(() => null);
-
-        await activePage.goto(targetUrl, {
-            waitUntil: "domcontentloaded",
-            timeout: 35000,
-        });
-
-        await activePage.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
-        await this.dismissInterstitials(activePage);
-
-        const popup = await popupPromise;
-        if (popup) {
-            await popup.waitForLoadState("domcontentloaded").catch(() => {});
-            activePage = popup;
+    /** Presses "Apply" on the job page until the form, a sign-in page or a challenge appears. */
+    async openForm(page: Page): Promise<Page> {
+        let active = page;
+        for (let click = 0; click < MAX_APPLY_CLICKS; click++) {
+            await this.settle(active);
+            await this.dismissInterstitials(active);
+            const { fields } = await findFormRoot(active);
+            if (fields.length >= 2 || (await detectSignIn(active, fields.length)) || (await detectHumanVerification(active)).detected) break;
+            const apply = await findButton(active, "apply");
+            if (!apply) break;
+            const popup = active.context().waitForEvent("page", { timeout: 2_500 }).catch(() => null);
+            await apply.click({ timeout: 5_000 }).catch(() => {});
+            active = (await popup) ?? active;
         }
+        return active;
+    }
 
-        const currentInputs = await this.countFillableInputs(activePage);
-
-        if (currentInputs < 2) {
-            const applyButtons = activePage.locator(APPLY_SELECTOR);
-            const count = await applyButtons.count();
-            if (count > 0) {
-                const firstApply = applyButtons.first();
-                const popupOnApply = activePage.context().waitForEvent("page", { timeout: 4000 }).catch(() => null);
-
-                try {
-                    await firstApply.click({ timeout: 5000 });
-                    await activePage.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
-                    await this.dismissInterstitials(activePage);
-
-                    const applyPopup = await popupOnApply;
-                    if (applyPopup) {
-                        await applyPopup.waitForLoadState("domcontentloaded").catch(() => {});
-                        activePage = applyPopup;
-                    }
-                } catch {
-                    // Ignore click error and proceed with page as-is
-                }
-            }
-        }
-
-        return {
-            activePage,
-            redirectedUrl: activePage.url(),
-        };
+    private async settle(page: Page): Promise<void> {
+        await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
     }
 
     async dismissInterstitials(page: Page): Promise<void> {
-        const banners = page.locator(
-            'button:has-text("Accept all"), button:has-text("Accept All"), button:has-text("Accept cookies"), ' +
-            'button:has-text("I Accept"), button:has-text("Agree"), button:has-text("Got it"), ' +
-            '#onetrust-accept-btn-handler, [id*="cookie"] button:has-text("Accept")',
-        );
-        if (await banners.first().isVisible().catch(() => false)) {
-            await banners.first().click({ timeout: 1500 }).catch(() => {});
-        }
+        const banner = page.locator('#onetrust-reject-all-handler:visible, #onetrust-accept-btn-handler:visible, [id*="cookie" i] button:visible, [class*="cookie" i] button:visible')
+            .filter({ hasText: /reject|necessary|accept|agree|got it|ok/i }).first();
+        if (await banner.isVisible().catch(() => false)) await banner.click({ timeout: 1_500 }).catch(() => {});
     }
 
     async resolveFormRoot(page: Page): Promise<FormPage> {
-        const iframeSelectors = [
-            "#grnhse_iframe",
-            'iframe[id*="grnhse"]',
-            'iframe[src*="greenhouse"]',
-            'iframe[src*="lever.co"]',
-            'iframe[src*="ashbyhq"]',
-            'iframe[src*="myworkday"]',
-            'iframe[title*="application" i]',
-            'iframe[name*="application" i]',
-        ];
-
-        for (const sel of iframeSelectors) {
-            try {
-                const handle = await page.$(sel);
-                if (!handle) continue;
-                const frame = await handle.contentFrame();
-                if (!frame) continue;
-                const count = await frame.locator("input:not([type='hidden']), textarea, select").count().catch(() => 0);
-                if (count > 0) return frame;
-            } catch {
-                // try next iframe
-            }
-        }
-
-        return page;
+        return (await findFormRoot(page)).root;
     }
 
-    async detectFields(page: FormPage): Promise<FormField[]> {
-        const fields = await page
-            .locator("input, textarea, select, [contenteditable='true'], [role='combobox']")
-            .evaluateAll((elements) =>
-                elements.map((element) => {
-                    const input = element as HTMLInputElement;
-                    const id = input.id;
-                    const name = input.name || input.getAttribute("aria-label") || "";
-                    const role = input.getAttribute("role") || "";
-                    const isContentEditable = input.getAttribute("contenteditable") === "true";
-                    const type = isContentEditable
-                        ? "contenteditable"
-                        : role === "combobox"
-                          ? "combobox"
-                          : input.type || input.tagName.toLowerCase();
-
-                    let label = "";
-                    if (id) {
-                        const lbl = document.querySelector(`label[for="${CSS.escape(id)}"]`);
-                        if (lbl) label = lbl.textContent || "";
-                    }
-                    if (!label && input.getAttribute("aria-label")) {
-                        label = input.getAttribute("aria-label") || "";
-                    }
-                    if (!label && input.getAttribute("placeholder")) {
-                        label = input.getAttribute("placeholder") || "";
-                    }
-                    if (!label && input.closest("label")) {
-                        label = input.closest("label")?.textContent || "";
-                    }
-
-                    return {
-                        selector: id
-                            ? `#${CSS.escape(id)}`
-                            : name
-                              ? `${input.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`
-                              : isContentEditable
-                                ? '[contenteditable="true"]'
-                                : role === "combobox"
-                                  ? '[role="combobox"]'
-                                  : input.tagName.toLowerCase(),
-                        name,
-                        type,
-                        label: label.trim().replace(/\s+/g, " "),
-                        required: input.required || input.getAttribute("aria-required") === "true",
-                    };
-                }),
-            );
-
-        return fields.filter((field) => {
-            const type = field.type.toLowerCase();
-            return type !== "hidden" && type !== "submit" && type !== "button" && type !== "reset" && type !== "image";
-        });
+    detectFields(page: FormPage): Promise<FormField[]> {
+        return scanFields(page);
     }
 
-    async fillFields(
-        page: FormPage,
-        fields: FormField[],
-        userId: string,
-        resumeId?: string,
-        applicationId?: string,
-    ): Promise<FormFillResult[]> {
+    detectHumanVerification(page: Page): Promise<HumanVerification> {
+        return detectHumanVerification(page);
+    }
+
+    async fillFields(page: FormPage, fields: FormField[], userId: string, resumeId?: string, applicationId?: string): Promise<FormFillResult[]> {
+        return this.fillWith(page, fields, await AnswerResolver.create({ userId, resumeId, applicationId }));
+    }
+
+    private async fillWith(page: FormPage, fields: FormField[], resolver: AnswerResolver): Promise<FormFillResult[]> {
         const results: FormFillResult[] = [];
-
-        const profileContext = await candidateService.buildContext(
-            userId,
-            resumeId,
-        );
-        const resumeText = profileContext.resumeText || undefined;
-
-        const resolvedAnswers = applicationId
-            ? await this.loadResolvedAnswers(applicationId)
-            : new Map<string, string>();
-
         for (const field of fields) {
-            const type = field.type.toLowerCase();
-            if (
-                type === "hidden" ||
-                type === "submit" ||
-                type === "button" ||
-                type === "file" ||
-                type === "password"
-            ) {
+            if (["file", "password", "hidden"].includes(field.type)) continue;
+            const base = { selector: field.selector, name: field.name, label: field.label };
+            const answer = await resolver.resolve(field);
+            // Sites prefill fields from the resume. Keep those unless there is a surer answer.
+            if (field.value && !field.invalid && (!answer || answer.source === "ai" || normalizeLabel(answer.value) === normalizeLabel(field.value))) {
+                results.push({ ...base, value: field.value, filled: true });
                 continue;
             }
-
-            const humanAnswer = this.findResolvedAnswer(field, resolvedAnswers);
-            let answer = humanAnswer
-                ? { value: humanAnswer, source: "PROFILE" as const, confidence: "HIGH" as const }
-                : candidateMapper.resolve(field.name, field.label, profileContext);
-
-            if (!answer.value) {
-                const consentValue = this.defaultConsentValue(field);
-                if (consentValue) {
-                    answer = {
-                        value: consentValue,
-                        source: "PROFILE",
-                        confidence: "HIGH",
-                    };
-                }
-            }
-
-            if (
-                !answer.value &&
-                answer.source === "UNKNOWN"
-            ) {
-                const aiAnswer =
-                    await formQuestionAIService.answer({
-                        userId,
-                        profileContext,
-                        resumeText,
-                        question:
-                            field.label ||
-                            field.name,
-                        fieldLabel: field.label,
-                        fieldType: field.type,
-                    });
-
-                if (
-                    aiAnswer.grounded &&
-                    aiAnswer.value
-                ) {
-                    answer = {
-                        value: aiAnswer.value,
-                        source: "RESUME",
-                        confidence: "MEDIUM",
-                    };
-                }
-            }
-
-            if (!answer.value) {
-                results.push({
-                    selector:
-                        field.selector,
-                    name: field.name,
-                    value: "",
-                    filled: false,
-                    reason:
-                        "Neither profile mapper nor grounded AI could provide an answer.",
-                });
-
+            if (!answer) {
+                results.push({ ...base, value: "", filled: false, reason: "Your profile and resume do not answer this question." });
                 continue;
             }
-
-            const locator =
-                page.locator(
-                    field.selector,
-                ).first();
-
             try {
-                if (type === "checkbox") {
-                    const value = answer.value.toLowerCase();
-                    const checked =
-                        value === "true" ||
-                        value === "yes" ||
-                        value === "1" ||
-                        value === "on" ||
-                        value === "agree";
-
-                    await locator.setChecked(checked).catch(() => locator.click().catch(() => {}));
-                } else if (type === "radio") {
-                    const radioVal = answer.value.toLowerCase();
-                    const groupRadios = page.locator(`input[type="radio"][name="${this.escapeAttributeValue(field.name)}"]`);
-                    const radioCount = await groupRadios.count().catch(() => 0);
-
-                    let checkedOne = false;
-                    for (let r = 0; r < radioCount; r++) {
-                        const rEl = groupRadios.nth(r);
-                        const rVal = (await rEl.getAttribute("value") || "").toLowerCase();
-                        if (rVal === radioVal || (radioVal === "yes" && (rVal === "1" || rVal === "true")) || (radioVal === "no" && (rVal === "0" || rVal === "false"))) {
-                            await rEl.check().catch(() => rEl.click().catch(() => {}));
-                            checkedOne = true;
-                            break;
-                        }
-                    }
-
-                    if (!checkedOne) {
-                        await locator.check().catch(() => locator.click().catch(() => {}));
-                    }
-                } else if (type === "select") {
-                    let selected = false;
-                    try {
-                        await locator.selectOption({ label: answer.value });
-                        selected = true;
-                    } catch {
-                        try {
-                            await locator.selectOption({ value: answer.value });
-                            selected = true;
-                        } catch {
-                            const options = await locator.locator("option").all();
-                            for (const opt of options) {
-                                const text = (await opt.innerText()).toLowerCase();
-                                if (text.includes(answer.value.toLowerCase())) {
-                                    const optVal = await opt.getAttribute("value");
-                                    if (optVal) {
-                                        await locator.selectOption({ value: optVal });
-                                        selected = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!selected) {
-                        throw new Error("No matching select option.");
-                    }
-                } else if (type === "combobox") {
-                    await locator.click({ timeout: 2000 }).catch(() => {});
-                    const option = page.getByRole("option", { name: new RegExp(answer.value, "i") }).first();
-                    if (await option.isVisible().catch(() => false)) {
-                        await option.click();
-                    } else {
-                        await locator.fill(answer.value).catch(async () => {
-                            await locator.pressSequentially(answer.value).catch(() => {});
-                        });
-                    }
-                } else if (type === "contenteditable") {
-                    await locator.click().catch(() => {});
-                    await locator.fill(answer.value).catch(async () => {
-                        await locator.evaluate((el, value) => {
-                            el.textContent = value;
-                        }, answer.value);
-                    });
-                } else {
-                    await locator.fill(answer.value).catch(async () => {
-                        await locator.click().catch(() => {});
-                        await locator.pressSequentially(answer.value).catch(() => {});
-                    });
-                }
-
-                const valueWasApplied = type === "checkbox"
-                    ? await locator.isChecked().catch(() => false) === ((answer.value.toLowerCase() === "true" || answer.value.toLowerCase() === "yes" || answer.value.toLowerCase() === "1" || answer.value.toLowerCase() === "on" || answer.value.toLowerCase() === "agree"))
-                    : type === "radio"
-                      ? await page.locator(`input[type="radio"][name="${this.escapeAttributeValue(field.name)}"]`).evaluateAll((radios) => radios.some((radio) => (radio as HTMLInputElement).checked)).catch(() => false)
-                      : type === "select"
-                        ? Boolean(await locator.inputValue().catch(() => ""))
-                        : (await locator.inputValue().catch(() => "")) === answer.value || (await locator.textContent().catch(() => "")) === answer.value;
-                if (!valueWasApplied) {
-                    throw new Error("The application field did not retain the requested value.");
-                }
-
-                results.push({
-                    selector: field.selector,
-                    name: field.name,
-                    value: answer.value,
-                    filled: true,
-                });
-            } catch (err: any) {
-                results.push({
-                    selector: field.selector,
-                    name: field.name,
-                    value: answer.value,
-                    filled: false,
-                    reason: err.message,
-                });
+                results.push({ ...base, value: await fillField(page, field, answer.value), filled: true, source: answer.source });
+            } catch (error) {
+                if (error instanceof UnfillableFieldError && error.options?.length) field.options = error.options;
+                const reason = error instanceof UnfillableFieldError ? error.message : "The field could not be filled.";
+                if (!(error instanceof UnfillableFieldError)) logger.debug("Field could not be filled", { label: field.label, type: field.type, error: String(error).slice(0, 300) });
+                results.push({ ...base, value: "", filled: false, reason });
             }
         }
-
         return results;
     }
 
-    async detectHumanVerification(
-        page: Page,
-    ): Promise<{ detected: boolean; type?: string; message?: string }> {
-        const captchaSelectors = [
-            { selector: 'iframe[src*="recaptcha"], .g-recaptcha, [data-sitekey]', type: "reCAPTCHA", message: "Google reCAPTCHA verification challenge detected." },
-            { selector: 'iframe[src*="hcaptcha"], .h-captcha', type: "hCaptcha", message: "hCaptcha human verification challenge detected." },
-            { selector: 'iframe[src*="turnstile"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile, #challenge-stage', type: "Cloudflare Turnstile", message: "Cloudflare bot challenge detected." },
-            { selector: 'iframe[src*="arkoselabs"], iframe[src*="funcaptcha"]', type: "Arkose", message: "Arkose Labs verification challenge detected." },
-            { selector: 'iframe[src*="awswaf"], #aws-waf-captcha, .aws-waf-captcha', type: "AWS WAF Captcha", message: "AWS WAF Captcha challenge detected." },
-        ];
-
-        for (const item of captchaSelectors) {
-            try {
-                const count = await page.locator(item.selector).count();
-                if (count > 0) {
-                    return {
-                        detected: true,
-                        type: item.type,
-                        message: item.message,
-                    };
-                }
-            } catch {
-                // Ignore locator check failures
-            }
-        }
-
-        try {
-            const verificationInputs = page.locator(
-                'input[name*="otp" i], input[name*="2fa" i], input[name*="mfa" i], input[name*="passcode" i], input[name*="pin" i], input[name*="verification" i], input[autocomplete="one-time-code"], [data-testid*="otp" i], [data-testid*="2fa" i]'
-            );
-            if ((await verificationInputs.count()) > 0) {
-                return {
-                    detected: true,
-                    type: "2FA_OTP",
-                    message: "Two-factor authentication or one-time passcode verification code required.",
-                };
-            }
-        } catch {
-            // Ignore
-        }
-
-        try {
-            const emailVerificationSelectors = [
-                'iframe[src*="email-verify" i]',
-                '.email-verification',
-                '[data-testid*="email-verification" i]',
-                '[data-testid*="email-confirm" i]',
-            ];
-            for (const sel of emailVerificationSelectors) {
-                if ((await page.locator(sel).count()) > 0) {
-                    return {
-                        detected: true,
-                        type: "EMAIL_VERIFICATION",
-                        message: "Email verification required: Check your inbox for the verification link or code.",
-                    };
-                }
-            }
-        } catch {
-            // Ignore
-        }
-
-        try {
-            const bodyText = (await page.locator("body").innerText()).toLowerCase();
-            if (
-                bodyText.includes("verification email sent") ||
-                bodyText.includes("check your email to verify") ||
-                bodyText.includes("we sent a verification link") ||
-                bodyText.includes("we sent a verification code to your email") ||
-                bodyText.includes("confirm your email address") ||
-                bodyText.includes("verify your email")
-            ) {
-                return {
-                    detected: true,
-                    type: "EMAIL_VERIFICATION",
-                    message: "Email verification link or code sent by employer ATS portal.",
-                };
-            }
-
-            if (
-                bodyText.includes("verify you are human") ||
-                bodyText.includes("complete the security check") ||
-                bodyText.includes("please solve the puzzle") ||
-                bodyText.includes("security verification required") ||
-                bodyText.includes("unusual traffic") ||
-                bodyText.includes("bot challenge")
-            ) {
-                return {
-                    detected: true,
-                    type: "SECURITY_CHALLENGE",
-                    message: "Security verification or bot challenge detected on application page.",
-                };
-            }
-
-            if (
-                bodyText.includes("enter the 6-digit code") ||
-                bodyText.includes("enter the code sent to") ||
-                bodyText.includes("two-factor authentication") ||
-                bodyText.includes("two-step verification")
-            ) {
-                return {
-                    detected: true,
-                    type: "2FA_OTP",
-                    message: "Two-factor authentication code required.",
-                };
-            }
-        } catch {
-            // Ignore
-        }
-
-        return { detected: false };
-    }
-
-    detectOutsiderRequiredFields(
-        fields: FormField[],
-        fillResults: FormFillResult[],
-    ): { field: FormField; reason: string }[] {
-        const missing: { field: FormField; reason: string }[] = [];
-
-        for (const field of fields) {
-            const type = field.type.toLowerCase();
-            if (type === "file" || type === "hidden" || type === "submit" || type === "button") {
-                continue;
-            }
-
-            const result = fillResults.find(
-                (r) => r.selector === field.selector,
-            );
-
-            if (!result || !result.filled) {
-                const label = (field.label || field.name).toLowerCase();
-                if (this.defaultConsentValue(field)) {
-                    continue;
-                }
-                const isCustomQuestion =
-                    label.includes("why") ||
-                    label.includes("tell us") ||
-                    label.includes("describe") ||
-                    label.includes("explain") ||
-                    label.includes("authorized") ||
-                    label.includes("clearance") ||
-                    label.includes("passcode") ||
-                    label.includes("password");
-
-                if (field.required || isCustomQuestion) {
-                    missing.push({
-                        field,
-                        reason:
-                            result?.reason ||
-                            "Candidate information not available in profile or resume.",
-                    });
-                }
-            }
-        }
-
-        return missing;
+    detectOutsiderRequiredFields(fields: FormField[], fillResults: FormFillResult[]): MissingField[] {
+        return fields
+            .filter((field) => field.required && !["file", "hidden", "submit", "button"].includes(field.type))
+            .map((field) => ({ field, result: fillResults.find((result) => result.selector === field.selector) }))
+            .filter(({ result }) => !result?.filled)
+            .map(({ field, result }) => ({ field, reason: result?.reason || "Candidate information not available in profile or resume." }));
     }
 
     async submit(page: FormPage): Promise<void> {
-        const submit = page.locator(SUBMIT_SELECTOR);
-        const count = await submit.count();
-
-        if (count === 0) {
-            const roleSubmit = page.getByRole("button", { name: /submit|apply now|send application/i });
-            if ((await roleSubmit.count()) === 0) {
-                throw new Error("Application submit button not found.");
-            }
-            await roleSubmit.first().click();
-        } else {
-            await submit.first().click();
-        }
-
-        if ("waitForLoadState" in page) {
-            await (page as Page).waitForLoadState("domcontentloaded").catch(() => {});
-        }
+        const button = await findButton(page, "submit");
+        if (!button) throw new Error("Application submit button not found.");
+        await button.click();
     }
 
-    async completeApplication(
-        page: Page,
-        options: CompleteApplicationOptions,
-    ): Promise<CompleteApplicationResult> {
-        const maxSteps = options.maxSteps ?? 8;
-        const allFillResults: FormFillResult[] = [];
-        let lastMissing: { field: FormField; reason: string }[] = [];
+    /** Attaches the resume and cover letter. Returns required uploads that nothing is available for. */
+    private async attachFiles(page: FormPage, fields: FormField[], options: CompleteApplicationOptions): Promise<MissingField[]> {
+        const missing: MissingField[] = [];
+        const files = fields.filter((field) => field.type === "file" && !field.value);
+        const describe = (field: FormField) => `${field.label} ${field.name}`;
+        const resumeField = files.find((field) => /resume|\bcv\b|curriculum/i.test(describe(field)) && !/cover/i.test(describe(field)))
+            ?? files.find((field) => !/cover|photo|picture|transcript|portfolio|certificate|other|additional|image/i.test(describe(field)) && !/^image/i.test(field.accept ?? ""));
 
-        await this.dismissInterstitials(page);
-
-        for (let step = 0; step < maxSteps; step++) {
-            const humanVerification: HumanVerificationResult =
-                await this.detectHumanVerification(page).catch(
-                    (): HumanVerificationResult => ({ detected: false }),
-                );
-            if (humanVerification.detected) {
-                return {
-                    success: false,
-                    filledCount: allFillResults.filter((r) => r.filled).length,
-                    fillResults: allFillResults,
-                    missingFields: lastMissing,
-                    humanVerification,
-                    reason: humanVerification.message || "Human verification required.",
-                };
+        for (const field of files) {
+            let payload: { name: string; mimeType: string; buffer: Buffer } | string | null = null;
+            if (field === resumeField) payload = await this.loadResume(options);
+            else if (/cover/i.test(describe(field)) && options.coverLetter && (!field.accept || /txt|text\/plain/i.test(field.accept))) {
+                payload = { name: "cover-letter.txt", mimeType: "text/plain", buffer: Buffer.from(options.coverLetter, "utf8") };
             }
-
-            const root = await this.resolveFormRoot(page);
-            const fields = await this.detectFields(root);
-            const fillResults = await this.fillFields(
-                root,
-                fields,
-                options.userId,
-                options.resumeId,
-                options.applicationId,
-            );
-            allFillResults.push(...fillResults);
-            lastMissing = this.detectOutsiderRequiredFields(fields, fillResults);
-
-            if (options.resume?.fileUrl || options.resume?.buffer) {
-                await resumeUploadTool.upload(root as Page, {
-                    fileUrl: options.resume.fileUrl || "",
-                    originalName: options.resume.originalName || "resume.pdf",
-                    buffer: options.resume.buffer,
-                    contentType: options.resume.contentType,
-                }).catch(() => {});
-            }
-
-            const nextBtn = root.locator(NEXT_SELECTOR).first();
-            const submitBtn = root.locator(SUBMIT_SELECTOR).first();
-            const hasNext = await nextBtn.isVisible().catch(() => false);
-            const hasSubmit = await submitBtn.isVisible().catch(() => false);
-
-            if (hasNext && (!hasSubmit || step < maxSteps - 1) && step < maxSteps - 1) {
-                const nextLooksLikeSubmit = /submit|apply/i.test((await nextBtn.innerText().catch(() => "")) || "");
-                if (!nextLooksLikeSubmit) {
-                    await nextBtn.click().catch(() => {});
-                    if ("waitForLoadState" in page) {
-                        await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
-                    }
-                    if (typeof page.waitForTimeout === "function") {
-                        await page.waitForTimeout(600);
-                    }
-                    continue;
-                }
-            }
-
-            if (lastMissing.length > 0 && hasSubmit) {
-                return {
-                    success: false,
-                    filledCount: allFillResults.filter((r) => r.filled).length,
-                    fillResults: allFillResults,
-                    missingFields: lastMissing,
-                    humanVerification: { detected: false },
-                    reason: `Missing candidate info: ${lastMissing.map((m) => m.field.label || m.field.name).join(", ")}`,
-                };
-            }
-
-            if (hasSubmit || hasNext) {
+            if (payload) {
                 try {
-                    await this.submit(root);
-                } catch {
-                    if (hasNext) {
-                        await nextBtn.click().catch(() => {});
-                    } else {
-                        throw new Error("Application submit button not found.");
-                    }
+                    await page.locator(field.selector).first().setInputFiles(payload, { timeout: 15_000 });
+                    // Sites often read the resume and prefill the form.
+                    await pause(1_500);
+                    continue;
+                } catch (error) {
+                    logger.warn("File could not be attached", { label: field.label, error: String(error).slice(0, 200) });
                 }
-
-                if ("waitForLoadState" in page) {
-                    await page.waitForLoadState("domcontentloaded", { timeout: 12000 }).catch(() => {});
-                }
-                if (typeof page.waitForTimeout === "function") {
-                    await page.waitForTimeout(800);
-                }
-
-                const postHv: HumanVerificationResult =
-                    await this.detectHumanVerification(page).catch(
-                        (): HumanVerificationResult => ({ detected: false }),
-                    );
-                if (postHv.detected) {
-                    return {
-                        success: false,
-                        filledCount: allFillResults.filter((r) => r.filled).length,
-                        fillResults: allFillResults,
-                        missingFields: lastMissing,
-                        humanVerification: postHv,
-                        reason: postHv.message || "Human verification required after submit.",
-                    };
-                }
-
-                const verification = await submissionVerificationTool.verify(page);
-                return {
-                    success: verification.verified,
-                    confirmationId: verification.confirmationId,
-                    confirmationUrl: verification.confirmationUrl,
-                    reason: verification.reason,
-                    filledCount: allFillResults.filter((r) => r.filled).length,
-                    fillResults: allFillResults,
-                    missingFields: lastMissing,
-                    humanVerification: { detected: false },
-                };
+            }
+            if (field.required || field === resumeField) {
+                missing.push({ field, reason: field === resumeField ? "Your resume file could not be read or attached." : "This upload is not available in JobPilot." });
             }
         }
-
-        const verification = await submissionVerificationTool.verify(page).catch(() => ({
-            verified: false,
-            reason: "Application submission could not be verified.",
-            confirmationUrl: page.url(),
-            confirmationId: undefined as string | undefined,
-        }));
-
-        return {
-            success: verification.verified,
-            confirmationId: verification.confirmationId,
-            confirmationUrl: verification.confirmationUrl,
-            reason: verification.reason || "No submit control was found after filling the application form.",
-            filledCount: allFillResults.filter((r) => r.filled).length,
-            fillResults: allFillResults,
-            missingFields: lastMissing,
-            humanVerification: { detected: false },
-        };
+        return missing;
     }
 
-    private async countFillableInputs(page: FormPage): Promise<number> {
-        return page.locator("input:not([type='hidden']), textarea, select").count().catch(() => 0);
-    }
-
-    private async loadResolvedAnswers(applicationId: string): Promise<Map<string, string>> {
-        const map = new Map<string, string>();
+    private async loadResume({ resume }: CompleteApplicationOptions) {
+        if (!resume) return null;
+        const name = resume.originalName || "resume.pdf";
+        const mimeType = resume.contentType || (/\.docx$/i.test(name) ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/pdf");
+        if (resume.buffer) return { name, mimeType, buffer: Buffer.from(resume.buffer) };
+        if (!resume.fileUrl) return null;
         try {
-            const { prisma } = await import("@jobpilot/database");
-            const actions = await prisma.humanAction.findMany({
-                where: { applicationId, resolvedAt: { not: null } },
-                orderBy: { resolvedAt: "asc" },
-            });
-            for (const action of actions) {
-                const answers = action.answers as Record<string, unknown> | null;
-                if (!answers || typeof answers !== "object") continue;
-                for (const [k, v] of Object.entries(answers)) {
-                    if (v !== undefined && v !== null && String(v).trim()) {
-                        map.set(k.toLowerCase().trim(), String(v).trim());
-                    }
+            if (/^https?:\/\//i.test(resume.fileUrl)) {
+                const response = await fetch(resume.fileUrl, { signal: AbortSignal.timeout(20_000) });
+                return response.ok ? { name, mimeType, buffer: Buffer.from(await response.arrayBuffer()) } : null;
+            }
+            const { readFile } = await import("node:fs/promises");
+            return { name, mimeType, buffer: await readFile(resume.fileUrl) };
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Fills and submits an application, one page at a time. It stops, without
+     * submitting, as soon as something needs the candidate.
+     */
+    async completeApplication(startPage: Page, options: CompleteApplicationOptions): Promise<CompleteApplicationResult> {
+        const maxSteps = options.maxSteps ?? 12;
+        const resolver = await AnswerResolver.create(options);
+        const results = new Map<string, FormFillResult>();
+        const answers: Record<string, string> = { ...options.savedAnswers };
+        let page = startPage;
+        let codeUsed = false;
+
+        const finish = (outcome: Partial<CompleteApplicationResult>): CompleteApplicationResult => ({
+            success: false,
+            confirmationUrl: page.url(),
+            filledCount: [...results.values()].filter((result) => result.filled).length,
+            fillResults: [...results.values()],
+            missingFields: [],
+            humanVerification: { detected: false },
+            ...outcome,
+        });
+        const askFor = (missing: MissingField[]) => finish({
+            stop: "missing_fields",
+            missingFields: missing,
+            reason: `The employer's form needs: ${missing.map(({ field }) => field.label || field.name || "an unlabelled field").join(", ")}`,
+        });
+        const progress = async (step: number, submitAttempted = false) =>
+            options.onProgress?.({ url: page.url(), step, answers: { ...answers }, submitAttempted });
+
+        for (let step = 1; step <= maxSteps; step++) {
+            page = await this.openForm(page);
+            let { root, fields } = await findFormRoot(page);
+
+            const challenge = await this.detectHumanVerification(page);
+            if (challenge.type === "2FA_OTP" && resolver.oneTimeCode && !codeUsed) {
+                codeUsed = true;
+                await this.enterCode(page, resolver.oneTimeCode);
+                continue;
+            }
+            // A challenge next to a form is dealt with once the form is filled.
+            if (challenge.detected && (fields.length < 2 || challenge.type === "2FA_OTP" || challenge.type === "EMAIL_VERIFICATION")) {
+                await progress(step);
+                return finish({ stop: "challenge", humanVerification: challenge, reason: challenge.message });
+            }
+            if (await detectSignIn(page, fields.length)) {
+                await progress(step);
+                return finish({
+                    stop: "sign_in",
+                    humanVerification: { detected: true, type: "SIGN_IN", message: "The employer requires you to sign in or create an account." },
+                    reason: "The employer requires you to sign in or create an account.",
+                });
+            }
+            if (fields.length === 0) {
+                if (await isPostingClosed(page)) return finish({ stop: "closed", reason: "This job opening is no longer available." });
+                if (!(await findButton(root, "next")) && !(await findButton(root, "submit"))) {
+                    await progress(step);
+                    return finish({ stop: "error", reason: "No application form was found on the employer's page." });
                 }
             }
-        } catch {
-            // Non-blocking in mocked unit tests
+
+            // Answers can reveal further questions, so scan again until nothing new appears.
+            const missingFiles = await this.attachFiles(root, fields, options);
+            const done = new Set<string>();
+            let missing: MissingField[] = [];
+            for (let round = 0; round < FILL_ROUNDS; round++) {
+                ({ root, fields } = await findFormRoot(page));
+                const pending = fields.filter((field) => !done.has(field.selector));
+                if (pending.length === 0) break;
+                const filled = await this.fillWith(root, pending, resolver);
+                for (const result of filled) {
+                    done.add(result.selector);
+                    results.set(`${step}:${result.selector}`, result);
+                    if (result.filled && result.source && result.label && !/otp|passcode|password|one.?time/i.test(result.label)) answers[result.label] = result.value;
+                }
+                pending.forEach((field) => done.add(field.selector));
+                missing.push(...this.detectOutsiderRequiredFields(pending, filled));
+                await pause(300);
+            }
+            const stillThere = new Set(fields.map((field) => field.selector));
+            missing = [...missing.filter(({ field }) => stillThere.has(field.selector)), ...missingFiles];
+            await progress(step);
+            if (missing.length > 0) return askFor(missing);
+            if (options.fillOnly) return finish({ stop: "error", reason: "The form is filled in and ready for you to finish." });
+
+            const next = await findButton(root, "next");
+            const submit = await findButton(root, "submit");
+            if (!next && !submit) return finish({ stop: "error", reason: "No submit button was found on the employer's form." });
+
+            if (!submit) {
+                const problem = await this.goToNextStep(page, next!, fields);
+                if (problem) return problem.length > 0 ? askFor(problem) : finish({ stop: "error", reason: "The employer's form did not move to the next step." });
+                continue;
+            }
+
+            const blocking = await this.detectHumanVerification(page);
+            if (blocking.detected) return finish({ stop: "challenge", humanVerification: blocking, reason: blocking.message });
+
+            const before = await submissionVerificationTool.readText(page).catch(() => "");
+            await progress(step, true);
+            await submit.click({ timeout: 10_000 });
+            const outcome = await this.awaitOutcome(page, before, options.submitWaitMs ?? SUBMIT_WAIT_MS);
+            if (outcome.verified) {
+                return finish({ success: true, reason: outcome.reason, confirmationId: outcome.confirmationId, confirmationUrl: outcome.confirmationUrl });
+            }
+            if (outcome.reason === "already applied") return finish({ stop: "already_applied", reason: "already applied" });
+            if (outcome.challenge) {
+                await progress(step);
+                return finish({ stop: "challenge", humanVerification: outcome.challenge, reason: outcome.challenge.message });
+            }
+            if (outcome.rejected.length > 0) {
+                // The site refused the form, so nothing was submitted.
+                await progress(step);
+                return askFor(outcome.rejected);
+            }
+            if (outcome.newStep) {
+                await progress(step + 1);
+                continue;
+            }
+            return finish({ stop: "unconfirmed", reason: "The application was sent, but the employer's site did not confirm it." });
         }
-        return map;
+        return finish({ stop: "error", reason: "The employer's form has more steps than expected." });
     }
 
-    private findResolvedAnswer(field: FormField, resolved: Map<string, string>): string | null {
-        if (resolved.size === 0) return null;
-        const candidates = [field.selector, field.name, field.label]
-            .map((c) => c?.toLowerCase().trim())
-            .filter(Boolean);
-        for (const key of candidates) {
-            if (resolved.has(key)) return resolved.get(key)!;
+    private async enterCode(page: Page, code: string): Promise<void> {
+        const inputs = page.locator(OTP_SELECTOR);
+        await inputs.first().click({ timeout: 3_000 }).catch(() => {});
+        // Typing also works for six separate boxes that move the focus along.
+        await page.keyboard.type(code, { delay: 60 });
+        const confirm = page.getByRole("button", { name: /verify|confirm|continue|submit|next/i }).first();
+        if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 3_000 }).catch(() => {});
+        await this.settle(page);
+        await pause(1_000);
+    }
+
+    private static invalidFields(fields: FormField[]): MissingField[] {
+        return fields.filter((field) => field.invalid && (field.required || field.error))
+            .map((field) => ({ field, reason: field.error || "The employer's site did not accept this answer." }));
+    }
+
+    /** Returns null after moving on, or the fields that the site refused. */
+    private async goToNextStep(page: Page, next: Locator, fields: FormField[]): Promise<MissingField[] | null> {
+        const signature = (list: FormField[]) => list.map((field) => `${field.type}:${field.label}`).join("|");
+        const url = page.url();
+        const text = await page.locator("body").innerText().catch(() => "");
+        await next.click({ timeout: 10_000 });
+        let current = fields;
+        for (let waited = 0; waited < 10_000; waited += 500) {
+            await pause(500);
+            const scan = await findFormRoot(page).catch(() => null);
+            if (!scan) continue;
+            current = scan.fields;
+            if (page.url() !== url || signature(current) !== signature(fields)) return null;
+            const invalid = FormTool.invalidFields(current);
+            if (invalid.length > 0) return invalid;
+            if (fields.length === 0 && await page.locator("body").innerText().catch(() => "") !== text) return null;
         }
-        return null;
+        return FormTool.invalidFields(current);
     }
 
-    private defaultConsentValue(field: FormField): string | null {
-        const label = `${field.label} ${field.name}`.toLowerCase();
-        const type = field.type.toLowerCase();
-        if (type !== "checkbox" && type !== "radio") return null;
-        if (/terms|agree|consent|certif|confirm|privac|acknowledg/i.test(label)) return "yes";
-        return null;
-    }
-
-    private escapeAttributeValue(value: string): string {
-        return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    private async awaitOutcome(page: Page, before: string, waitMs: number): Promise<{
+        verified: boolean; reason: string; confirmationId?: string; confirmationUrl?: string;
+        challenge?: HumanVerification; rejected: MissingField[]; newStep?: boolean;
+    }> {
+        const url = page.url();
+        const deadline = Date.now() + waitMs;
+        let reason = "Application submission could not be verified.";
+        while (Date.now() < deadline) {
+            await pause(500);
+            try {
+                const verification = await submissionVerificationTool.verify(page, before);
+                if (verification.verified || verification.reason === "already applied") return { ...verification, rejected: [] };
+                reason = verification.reason;
+                const challenge = await this.detectHumanVerification(page);
+                if (challenge.detected) return { verified: false, reason, challenge, rejected: [] };
+                const { root, fields } = await findFormRoot(page);
+                const rejected = FormTool.invalidFields(fields);
+                if (rejected.length > 0) return { verified: false, reason, rejected };
+                if (page.url() !== url && fields.length >= 2 && (await findButton(root, "submit"))) return { verified: false, reason, rejected: [], newStep: true };
+            } catch {
+                // The page is navigating; look again.
+            }
+        }
+        return { verified: false, reason, rejected: [] };
     }
 }
 

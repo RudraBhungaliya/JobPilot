@@ -253,9 +253,7 @@ test("Human Verification and Outsider Data Detection", async (t) => {
         ];
 
         const outsiderMissing = formTool.detectOutsiderRequiredFields(fields, fillResults);
-        assert.equal(outsiderMissing.length, 2, "Should flag required custom question and clearance");
-        assert.ok(outsiderMissing.some((m) => m.field.label.includes("Google")));
-        assert.ok(outsiderMissing.some((m) => m.field.label.includes("clearance")));
+        assert.deepEqual(outsiderMissing.map((m) => m.field.selector), ["#custom_why"], "Optional questions are left blank instead of stopping the application");
     });
 
     await t.test("detectHumanVerification method exists and handles verification inspection", () => {
