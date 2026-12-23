@@ -40,7 +40,7 @@ class ApplicationService {
                 ? action.questions.map((question: any) => question.label || question.field || question.selector).filter(Boolean)
                 : [],
         }));
-        const firstAction = raw.humanActions?.[0];
+        const firstAction = raw.humanActions?.find((action: any) => !action.resolvedAt) ?? raw.humanActions?.[0];
         const answers = (firstAction?.answers && typeof firstAction.answers === "object") ? firstAction.answers : {};
         const questions: QuestionAnswerDTO[] = Array.isArray(firstAction?.questions)
             ? firstAction.questions.map((question: any, index: number) => {
@@ -65,7 +65,7 @@ class ApplicationService {
                     } else if (/experience/i.test(qLabel) || /experience/i.test(qKey)) {
                         const exp = prof.experiences?.[0];
                         if (exp) {
-                            resolvedAnswer = `${exp.title || "Software Engineer"} at ${exp.company || ""}`;
+                            resolvedAnswer = [exp.title, exp.company].filter(Boolean).join(" at ");
                         }
                     }
                 }

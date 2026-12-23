@@ -89,7 +89,6 @@ router.post(
     ),
 );
 
-router.get("/:id/checkpoint", applicationController.getCheckpoint.bind(applicationController));
 router.post("/:id/live-browser", applicationController.openLiveBrowser.bind(applicationController));
 
 router.delete(

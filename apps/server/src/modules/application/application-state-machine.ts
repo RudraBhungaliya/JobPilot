@@ -114,7 +114,7 @@ export class ApplicationStateMachine {
                 data: {
                     status: req.newStatus,
                     appliedAt: req.newStatus === "APPLIED" || req.newStatus === "SUBMITTED" ? (application.appliedAt || new Date()) : application.appliedAt,
-                    failureReason: req.newStatus === "FAILED" ? req.reason : application.failureReason,
+                    failureReason: ["FAILED", "WAITING_FOR_USER"].includes(req.newStatus) ? req.reason : application.failureReason,
                     confirmationCode: confirmationCodeToPersist,
                 },
             });
