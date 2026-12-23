@@ -3,6 +3,7 @@ import { prisma } from "@jobpilot/database";
 
 import { agentGraph } from "./graph/graph.js";
 import agentRepository from "./agent.repository.js";
+import agentRunStatusService from "./agent-run-status.service.js";
 import resumeService from "../resume/resume.service.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
@@ -179,6 +180,12 @@ class AgentService {
                     createdAt: new Date(),
                     updatedAt: new Date(),
                 }).catch(() => {});
+            }
+
+            if (status === "WAITING_FOR_USER") {
+                // The candidate may have acted while the other jobs were still being processed.
+                const current = await agentRunStatusService.syncRun(threadId).catch(() => null);
+                if (current === "COMPLETED" || current === "FAILED") status = current;
             }
 
             if (status === "COMPLETED") {

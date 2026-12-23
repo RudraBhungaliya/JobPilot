@@ -1,4 +1,5 @@
 import { prisma, Prisma } from "@jobpilot/database";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
 
 import type {
   CreateApplicationDTO,
@@ -105,7 +106,7 @@ class ApplicationRepository {
           : (data.tailoringNotes as object);
     }
 
-    return prisma.application.update({
+    const application = await prisma.application.update({
       where: { id },
       data: updatePayload,
       include: {
@@ -115,10 +116,14 @@ class ApplicationRepository {
         auditLogs: { orderBy: { createdAt: "desc" } },
       },
     });
+    if (data.status !== undefined) await agentRunStatusService.syncForApplication(id);
+    return application;
   }
 
   async delete(id: string) {
-    return prisma.application.delete({ where: { id } });
+    const application = await prisma.application.delete({ where: { id } });
+    await agentRunStatusService.syncForApplication(id);
+    return application;
   }
 
   async findPending(limit: number) {

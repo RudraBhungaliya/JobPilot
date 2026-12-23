@@ -1,5 +1,6 @@
 import schedulerService from "./scheduler.service.js";
 import applicationSubmitService from "../application/application-submit.service.js";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
 import logger from "../../core/logger/logger.js";
 import retryStrategyService from "./retry-strategy.service.js";
 import rateLimiterService from "./rate-limiter.service.js";
@@ -80,12 +81,14 @@ export class WorkflowEngine {
             where: { id: app.id, status: "RUNNING" },
             data: { status: "WAITING_FOR_USER", failureReason: reason },
           }).catch((e) => logger.warn("WF status update FAILED", { id: app.id, error: e.message }));
+          await agentRunStatusService.syncForApplication(app.id);
         } else if (isPermanent) {
           failed++;
           await prisma.application.updateMany({
             where: { id: app.id, status: { in: ["RUNNING", "QUEUED", "PENDING"] } },
             data: { status: "FAILED", failureReason: reason },
           }).catch((e) => logger.warn("WF status FAILED update", { id: app.id, error: e.message }));
+          await agentRunStatusService.syncForApplication(app.id);
         } else {
           failed++;
           await prisma.application.updateMany({

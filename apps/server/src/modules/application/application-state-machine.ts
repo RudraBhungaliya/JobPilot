@@ -1,5 +1,6 @@
 import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
 import emailService from "../notification/email.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 import { getWebUrl, resolveCandidateName, resolveRecipient } from "../notification/email-recipient.js";
@@ -179,6 +180,9 @@ export class ApplicationStateMachine {
         } catch {
             // Queue record sync non-blocking
         }
+
+        // 1c. The agent run that started this application follows its status
+        await agentRunStatusService.syncForApplication(req.applicationId);
 
         // 2. Realtime SSE event emission to connected web clients
         try {
