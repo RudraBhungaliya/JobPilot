@@ -4,7 +4,7 @@ import { locationAliases } from "./opening-location.js";
 import { parseQuery } from "./opening-query.js";
 
 /** Openings not seen for this long are treated as closed even if their board is unreachable. */
-export const OPENING_MAX_AGE_DAYS = 21;
+export const OPENING_MAX_AGE_DAYS = 7;
 const UPSERT_CHUNK = 100;
 
 export interface OpeningSearch {
@@ -16,7 +16,11 @@ export interface OpeningSearch {
     /** Limit to openings a candidate in India can take. */
     indiaOnly?: boolean;
     limit?: number;
+    /** Checked before descriptions are loaded, so the limit counts only accepted openings. */
+    accept?: (opening: OpeningSummary) => boolean;
 }
+
+export type OpeningSummary = Pick<StoredOpening, "id" | "title" | "company" | "location" | "allLocations" | "workMode" | "publishedAt">;
 
 export interface StoredOpening {
     id: string;
@@ -29,6 +33,7 @@ export interface StoredOpening {
     url: string;
     applyUrl: string | null;
     location: string;
+    allLocations: string;
     workMode: string | null;
     isRemote: boolean;
     isIndia: boolean;
@@ -148,17 +153,28 @@ class JobOpeningRepository {
             Prisma.sql`"isIndia" DESC, "companyRank", "publishedAt" DESC NULLS LAST, "id"`,
         ];
 
-        return prisma.$queryRaw<StoredOpening[]>`
-            SELECT "id", "source", "externalId", "title", "company", "department", "employmentType", "url", "applyUrl", "location",
-                "workMode", "isRemote", "isIndia", "description", "skills", "salaryText", "publishedAt", "lastSeenAt"
+        const limit = Math.min(Math.max(input.limit ?? 200, 1), input.accept ? 1_500 : 500);
+        const ranked = Prisma.sql`
             FROM "JobOpening"
             JOIN (
                 SELECT "id" AS "rankedId", row_number() OVER (PARTITION BY "company", "isIndia" ORDER BY "publishedAt" DESC NULLS LAST, "id") AS "companyRank"
                 FROM "JobOpening"
                 WHERE ${Prisma.join(where, " AND ")}
             ) AS "ranked" ON "rankedId" = "id"
-            ORDER BY ${Prisma.join(order, ", ")}
-            LIMIT ${Math.min(Math.max(input.limit ?? 200, 1), 500)}`;
+            ORDER BY ${Prisma.join(order, ", ")}`;
+
+        if (input.accept) {
+            const summaries = await prisma.$queryRaw<OpeningSummary[]>`
+                SELECT "id", "title", "company", "location", "allLocations", "workMode", "publishedAt" ${ranked}`;
+            const ids = summaries.filter(input.accept).slice(0, limit).map((opening) => opening.id);
+            const found = new Map((await prisma.jobOpening.findMany({ where: { id: { in: ids } } })).map((opening) => [opening.id, opening]));
+            return ids.map((id) => found.get(id)).filter((opening) => opening !== undefined);
+        }
+
+        return prisma.$queryRaw<StoredOpening[]>`
+            SELECT "id", "source", "externalId", "title", "company", "department", "employmentType", "url", "applyUrl", "location", "allLocations",
+                "workMode", "isRemote", "isIndia", "description", "skills", "salaryText", "publishedAt", "lastSeenAt" ${ranked}
+            LIMIT ${limit}`;
     }
 }
 

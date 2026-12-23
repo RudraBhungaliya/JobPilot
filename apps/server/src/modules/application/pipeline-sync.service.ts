@@ -1,6 +1,9 @@
 import { prisma } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
+import jobGate, { JobNotEligibleError, type GateCode } from "../matching/job-gate.service.js";
+import { MIN_LISTED_SCORE } from "../matching/job-suitability.js";
+import { getEnv } from "../../config/env.js";
 import jobMatchingService from "../matching/job-matching.service.js";
 import eventEmitter from "../../core/events/event.emitter.js";
 import logger from "../../core/logger/logger.js";
@@ -25,6 +28,16 @@ export interface SyncJobResult {
   matchScore: number;
 }
 
+export interface SkippedJob {
+  jobId: string;
+  title: string;
+  code: GateCode;
+  reason: string;
+}
+
+/** Refused for the queue, but still a real job that suits the candidate. */
+const KEEP_WHEN_REFUSED = new Set<GateCode>(["UNTRUSTED_SOURCE", "LOW_MATCH", "DAILY_LIMIT", "NOT_VERIFIED"]);
+
 export interface SyncLoopResponse {
   success: boolean;
   loopId: string;
@@ -38,6 +51,8 @@ export interface SyncLoopResponse {
   remainingDailyQuota: number;
   autoApplyEnabled: boolean;
   applications: SyncJobResult[];
+  /** Jobs that were not queued, and why. */
+  skipped: SkippedJob[];
   message: string;
 }
 
@@ -59,6 +74,12 @@ export class PipelineSyncService {
     if (!job) {
       throw new Error(`Job "${jobId}" not found.`);
     }
+
+    // Asked before anything is created, so a refused job leaves nothing in the pipeline
+    const assertEligible = async () => {
+      const gate = await jobGate.evaluate(userId, { ...job, company: job.company.name });
+      if (!gate.eligible) throw new JobNotEligibleError(gate.message, gate.code);
+    };
 
     // 2. Check for existing Application record to prevent duplicates
     const existingApp = await prisma.application.findUnique({
@@ -90,6 +111,7 @@ export class PipelineSyncService {
       }
 
       if (input.autoApply) {
+        await assertEligible();
         if (existingApp.status === "DISCOVERED" || existingApp.status === "MATCHED") {
           await ApplicationStateMachine.transition({
             applicationId: existingApp.id,
@@ -144,6 +166,8 @@ export class PipelineSyncService {
         matchScore: existingApp.matchScore ?? 75,
       };
     }
+
+    if (input.autoApply) await assertEligible();
 
     // 3. Resolve user profile and valid resume
     const profile = await prisma.profile.findUnique({
@@ -251,7 +275,8 @@ export class PipelineSyncService {
 
   /**
    * Sync all discovered/matched jobs for a Job Search Loop.
-   * - Enforces loop daily limits.
+   * - Enforces the loop's daily limit and the candidate's overall daily limit.
+   * - Queues only jobs that pass JobGateService; skips jobs that do not fit the profile.
    * - Respects loop.autoApplyEnabled setting.
    * - Preserves DISCOVERED -> SAVED -> QUEUED lifecycle.
    * - Broadcasts realtime updates via SSE.
@@ -268,18 +293,8 @@ export class PipelineSyncService {
     }
 
     // 1. Calculate remaining daily application quota
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const queuedOrAppliedToday = await prisma.application.count({
-      where: {
-        userId,
-        status: { in: ["QUEUED", "RUNNING", "SUBMITTING", "SUBMITTED", "APPLIED"] },
-        createdAt: { gte: startOfDay },
-      },
-    });
-
-    const dailyLimit = loop.dailyApplicationLimit || 10;
+    const queuedOrAppliedToday = await jobGate.queuedToday(userId);
+    const dailyLimit = Math.min(loop.dailyApplicationLimit || 10, getEnv().MAX_DAILY_QUEUE);
     let remainingDailyQuota = Math.max(0, dailyLimit - queuedOrAppliedToday);
 
     const shouldAutoQueue = (loop.autoApplyEnabled || options.forceQueue === true);
@@ -294,20 +309,20 @@ export class PipelineSyncService {
       orderBy: { createdAt: "desc" },
     });
 
-    // 3. Sort jobs by matchScore descending (prioritize best matches for quota allocation)
-    const sortedJobs = [...jobs].sort((a, b) => {
-      let scoreA = 70;
-      let scoreB = 70;
-      try {
-        if (a.notes) scoreA = JSON.parse(a.notes).matchScore ?? 70;
-      } catch {}
-      try {
-        if (b.notes) scoreB = JSON.parse(b.notes).matchScore ?? 70;
-      } catch {}
-      return scoreB - scoreA;
+    // Scores saved with a job can be older than the profile, so they are worked out again.
+    const candidate = await jobMatchingService.getRealCandidateContext(userId, loop.resumeId);
+    const scores = new Map<string, number>();
+    const suitableJobs = jobs.filter((job) => {
+      const scorecard = jobMatchingService.matchJob(candidate, { ...job, company: job.company.name }, { targetJobTitles: loop.targetJobTitles });
+      scores.set(job.id, scorecard.matchScore);
+      return !scorecard.unsuitable && scorecard.matchScore >= MIN_LISTED_SCORE;
     });
 
+    // 3. Sort jobs by matchScore descending (prioritize best matches for quota allocation)
+    const sortedJobs = suitableJobs.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!);
+
     const syncedResults: SyncJobResult[] = [];
+    const skipped: SkippedJob[] = [];
     let newlyCreatedCount = 0;
     let newlyQueuedCount = 0;
     let savedCount = 0;
@@ -318,14 +333,21 @@ export class PipelineSyncService {
       const canQueueThisJob = shouldAutoQueue && remainingDailyQuota > 0;
 
       try {
-        const result = await this.syncJobToApplication({
+        const sync = (autoApply: boolean) => this.syncJobToApplication({
           userId,
           jobId: job.id,
           loopId: loop.id,
           resumeId: loop.resumeId,
-          autoApply: canQueueThisJob,
+          autoApply,
           priority: 0,
         });
+        const result = await sync(canQueueThisJob).catch((error) => {
+          if (!(error instanceof JobNotEligibleError)) throw error;
+          skipped.push({ jobId: job.id, title: job.title, code: error.code as GateCode, reason: error.message });
+          // Still worth saving when the candidate can apply on the employer's own site.
+          return KEEP_WHEN_REFUSED.has(error.code as GateCode) ? sync(false) : null;
+        });
+        if (!result) continue;
 
         syncedResults.push(result);
 
@@ -394,6 +416,7 @@ export class PipelineSyncService {
       remainingDailyQuota,
       autoApplyEnabled: loop.autoApplyEnabled,
       applications: syncedResults,
+      skipped,
       message,
     };
   }
@@ -402,9 +425,6 @@ export class PipelineSyncService {
    * Get current pipeline statistics for a user and loop.
    */
   async getPipelineStats(userId: string, loopId?: string) {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-
     const [
       totalApplications,
       queuedCount,
@@ -418,19 +438,13 @@ export class PipelineSyncService {
       cvCount,
       unreadNotificationsCount,
     ] = await Promise.all([
-      prisma.application.count({ where: { userId } }),
+      prisma.application.count({ where: { userId, status: { not: "ARCHIVED" } } }),
       prisma.application.count({ where: { userId, status: "QUEUED" } }),
       prisma.application.count({ where: { userId, status: { in: ["RUNNING", "SUBMITTING", "TAILORING"] } } }),
       prisma.application.count({ where: { userId, status: { in: ["SUBMITTED", "APPLIED"] } } }),
       prisma.application.count({ where: { userId, status: "SAVED" } }),
       prisma.application.count({ where: { userId, status: "WAITING_FOR_USER" } }),
-      prisma.application.count({
-        where: {
-          userId,
-          status: { in: ["QUEUED", "RUNNING", "SUBMITTING", "SUBMITTED", "APPLIED"] },
-          createdAt: { gte: startOfDay },
-        },
-      }),
+      jobGate.queuedToday(userId),
       prisma.job.count({ where: { userId } }),
       prisma.applicationQueue.count({ where: { userId, status: { in: ["QUEUED", "PROCESSING", "RETRYING", "WAITING_FOR_USER"] } } }),
       prisma.resume.count({ where: { userId } }),
@@ -497,6 +511,8 @@ export class PipelineSyncService {
       dailyLimit = activeLoops.reduce((sum, loop) => sum + (loop.autoApplyEnabled ? loop.dailyApplicationLimit : 0), 0);
     }
 
+    dailyLimit = Math.min(dailyLimit, getEnv().MAX_DAILY_QUEUE);
+
     const totalMatches = userJobCount;
 
     return {
@@ -509,6 +525,8 @@ export class PipelineSyncService {
       appliedTodayCount,
       dailyLimit,
       remainingDailyQuota: Math.max(0, dailyLimit - appliedTodayCount),
+      maxDailyQueue: getEnv().MAX_DAILY_QUEUE,
+      minMatchScore: getEnv().MIN_QUEUE_MATCH_SCORE,
       totalMatches,
       activeQueuesCount,
       cvCount,

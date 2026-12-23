@@ -9,6 +9,9 @@ import {
     createApplicationSchema,
     updateApplicationSchema,
 } from "./application.validators.js";
+import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
+import jobCleanup from "../matching/job-cleanup.service.js";
+import notificationService from "../notification/notification.service.js";
 import auditService from "../audit/audit.service.js";
 
 class ApplicationController {
@@ -232,8 +235,9 @@ class ApplicationController {
                 data: result,
             });
         } catch (error: any) {
-            return res.status(400).json({
+            return res.status(error instanceof JobNotEligibleError ? error.statusCode : 400).json({
                 success: false,
+                code: error instanceof JobNotEligibleError ? error.code : undefined,
                 message: error.message || "Failed to initiate auto-apply.",
             });
         }
@@ -407,7 +411,13 @@ class ApplicationController {
 
         const applicationSubmitService = (await import("./application-submit.service.js")).default;
         applicationSubmitService.submitApplication(req.user.id, id)
-            .catch((error) => logger.error("Application could not be submitted", { applicationId: id, error: String(error).slice(0, 300) }));
+            .catch(async (error) => {
+                logger.error("Application could not be submitted", { applicationId: id, error: String(error).slice(0, 300) });
+                if (error instanceof JobNotEligibleError) {
+                    await notificationService.create(req.user.id, { type: "APPLICATION_STATUS", title: "Application Not Queued", message: error.message, applicationId: id });
+                }
+            })
+            .catch(() => {});
 
         return res.status(202).json({
             success: true,
@@ -434,17 +444,24 @@ class ApplicationController {
         const { sourceService } = await import("../sources/index.js");
 
         const jobs = await sourceService.search({ keyword: keyword.trim(), location: location?.trim() || undefined });
-        const selectedJobs = jobs.slice(0, requestedLimit);
 
         const enqueued: any[] = [];
         const failures: Array<{ url?: string; reason: string }> = [];
-        for (const job of selectedJobs) {
+        for (const job of jobs) {
+            if (enqueued.length >= requestedLimit) break;
             try {
                 const parsedUrl = new URL(job.url);
                 if (parsedUrl.protocol !== "https:" || !job.title?.trim() || !job.company?.trim()) {
                     throw new Error("Source job is missing a verified HTTPS URL, title, or company.");
                 }
-                const { prisma } = await import("@jobpilot/database");
+                const gate = await jobGate.evaluate(req.user.id, { ...job, location: job.location ?? "" });
+                if (!gate.eligible) {
+                    if (gate.code === "DAILY_LIMIT" || gate.code === "PROFILE_INCOMPLETE") {
+                        failures.push({ reason: gate.message });
+                        break;
+                    }
+                    throw new JobNotEligibleError(gate.message, gate.code);
+                }
                 const savedJob = await prisma.$transaction(async (tx) => {
                     const company = await tx.company.upsert({
                         where: { userId_name: { userId: req.user.id, name: job.company } },
@@ -467,7 +484,7 @@ class ApplicationController {
                 });
                 const app = await applicationService.createApplication(req.user.id, {
                     jobId: savedJob.id,
-                    status: "QUEUED",
+                    status: "SAVED",
                 });
                 const { default: applicationQueueService } = await import("../queue/application-queue.service.js");
                 const queueRecord = await applicationQueueService.enqueue({ applicationId: app.id, userId: req.user.id });
@@ -483,10 +500,16 @@ class ApplicationController {
         return res.status(enqueued.length > 0 ? 202 : 422).json({
             success: enqueued.length > 0,
             enqueuedCount: enqueued.length,
-            discoveredCount: selectedJobs.length,
-            failures,
+            discoveredCount: jobs.length,
+            failures: failures.slice(0, 25),
             data: enqueued,
         });
+    }
+
+    /** Archives applications whose job is closed or does not fit the candidate. */
+    async cleanup(req: Request, res: Response) {
+        const summary = await jobCleanup.cleanUser(req.user.id);
+        return res.status(200).json({ success: true, data: summary });
     }
 
     async syncJobs(req: Request, res: Response) {

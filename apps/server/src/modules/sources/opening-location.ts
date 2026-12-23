@@ -7,7 +7,7 @@ const MORE_INDIAN_PLACES = [
     "uttar pradesh", "gujarat", "kerala", "west bengal", "rajasthan",
 ];
 
-const FOREIGN_REGION = new RegExp(
+export const FOREIGN_REGION = new RegExp(
     "\\b(" + [
         "us", "usa", "u\\.s\\.?", "united states", "north america", "americas", "latam", "latin america", "canada",
         "uk", "united kingdom", "emea", "europe", "eu", "germany", "france", "netherlands", "ireland", "spain",

@@ -111,6 +111,10 @@ export interface CandidateContext {
     workMode?: string | null;
     employmentType?: string | null;
 
+    /** Roles and places the candidate said they want. */
+    targetRoles?: string[];
+    preferredLocations?: string[];
+
     willingToRelocate?: boolean | null;
     willingToTravel?: boolean | null;
     remoteOnly?: boolean | null;

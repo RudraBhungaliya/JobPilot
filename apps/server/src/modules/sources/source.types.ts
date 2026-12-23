@@ -14,6 +14,8 @@ export interface SourceJob {
     company: string;
     url : string;
     location?: string;
+    /** Every place the job is offered in, when there is more than one. */
+    allLocations?: string;
     description: string;
     source : string;
     applyUrl?: string;

@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildCandidateFit, findSkillGap, findUnsuitable, vacancyKey } from "../modules/matching/job-suitability.js";
+
+const now = Date.parse("2026-12-23T00:00:00Z");
+const student = buildCandidateFit({
+    currentTitle: "SDE Intern", yearsOfExperience: 0.1, country: "India", city: "Ahmedabad", willingToRelocate: true, workMode: "HYBRID",
+    skills: [], experiences: [], educations: [{ degree: "B.Tech" }], targetRoles: [], preferredLocations: [],
+} as never);
+const reasonFor = (title: string, more: Record<string, unknown> = {}, ignore: never[] = []) =>
+    findUnsuitable(student, { title, location: "Bengaluru, India", ...more } as never, ignore, now)?.reason ?? null;
+
+test("Roles a student developer could get are kept", () => {
+    for (const title of ["Software Engineer Intern", "Associate Software Engineer", "Full Stack Developer", "SDE I Intern, Amazon University Talent Acquisition", "Frontend Engineer"]) {
+        assert.equal(reasonFor(title), null, title);
+    }
+});
+
+test("Other professions are removed, even when their title says engineer", () => {
+    for (const title of ["Strategic Account Executive, Retail", "Field Engineer, Healthcare", "Product Manager - Auth", "Support Engineer (APAC)", "Recruiter", "Forward Deployed Engineer - India"]) {
+        assert.equal(reasonFor(title), "role", title);
+    }
+});
+
+test("Roles above the candidate's experience are removed", () => {
+    for (const title of ["Senior Backend Engineer", "Staff Engineer, Core Infrastructure", "Engineering Manager", "Intermediate Backend Engineer"]) {
+        assert.equal(reasonFor(title), "seniority", title);
+    }
+    assert.equal(reasonFor("Software Engineer", { description: "You have 5+ years of experience with Go." }), "experience");
+    assert.equal(reasonFor("Full Stack Developer 7 to 8 yrs"), "experience");
+    assert.equal(reasonFor("Software Engineer Intern", { description: "Our founders have 20 years of experience." }), null);
+});
+
+test("Places the candidate cannot work in, old adverts and resume collections are removed", () => {
+    assert.equal(reasonFor("Software Engineer", { location: "Remote, United Kingdom" }), "location");
+    assert.equal(reasonFor("Software Engineer", { location: "Remote" }), null);
+    assert.equal(reasonFor("Software Engineer", { publishedAt: "2026-06-01T00:00:00Z" }), "age");
+    assert.equal(reasonFor("Evergreen - Software Engineer"), "vacancy");
+});
+
+test("One shared keyword is not enough outside the candidate's own field", () => {
+    assert.equal(findSkillGap(student, "Software Engineer", 1, 2), null);
+    assert.equal(findSkillGap(student, "Software Engineer", 0, 4)?.reason, "skills");
+    assert.equal(findSkillGap(student, "Data Engineer", 1, 0)?.reason, "skills");
+});
+
+test("Copies of one vacancy are recognised", () => {
+    const key = (title: string) => vacancyKey({ title, company: "Accenture", location: "Bengaluru" });
+    assert.equal(key("Full Stack Engineer - Product Copy 02"), key("Full Stack Engineer - Product"));
+    assert.notEqual(key("Full Stack Engineer - Product"), key("Full Stack Engineer - Data"));
+});

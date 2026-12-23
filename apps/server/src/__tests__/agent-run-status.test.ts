@@ -1,4 +1,5 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
 import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
@@ -13,6 +14,7 @@ import emailService from "../modules/notification/email.service.js";
 import applicationQueueService from "../modules/queue/application-queue.service.js";
 
 test("Agent runs follow their applications, and nothing is sent without approval", async (t) => {
+    openGate(t);
     let userId = "";
     let companyId = "";
     let resumeId = "";

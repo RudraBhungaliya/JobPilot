@@ -1,4 +1,7 @@
 import test from "node:test";
+import { openGate } from "./fixtures/open-gate.js";
+import jobMatchingService from "../modules/matching/job-matching.service.js";
+import jobGate from "../modules/matching/job-gate.service.js";
 import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
 import { PipelineSyncService } from "../modules/application/pipeline-sync.service.js";
@@ -7,11 +10,17 @@ import applicationQueueService from "../modules/queue/application-queue.service.
 import eventEmitter from "../core/events/event.emitter.js";
 
 test("Application Pipeline Sync Module Suite", async (suite) => {
+    openGate(suite);
   const syncService = new PipelineSyncService();
 
   const userId = "test-user-sync-1";
   const resumeId = "test-resume-1";
   const profileId = "test-profile-1";
+
+  // The scores in this suite are the ones written in the job tags
+  suite.mock.method(jobMatchingService, "getRealCandidateContext", async () => ({}) as never);
+  suite.mock.method(jobMatchingService, "matchJob", ((_candidate: unknown, job: any) =>
+    ({ matchScore: JSON.parse(job.notes).matchScore })) as never);
 
   // In-memory mock database state for testing
   const mockJobs = new Map<string, any>();
@@ -337,6 +346,24 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     assert.equal(job3App.status, "SAVED", "Job-3 (score 70) must remain SAVED due to limit");
   });
 
+  await suite.test("4b. syncLoop drops closed jobs and only saves the ones it may not queue", async (t) => {
+    mockApplications.clear();
+    mockQueues.clear();
+    const refusals: Record<string, string> = { "https://techcorp.com/jobs/1": "JOB_CLOSED", "https://innovatelabs.com/jobs/2": "UNTRUSTED_SOURCE" };
+    t.mock.method(jobGate, "evaluate", async (_user: string, job: { url: string }) =>
+      (refusals[job.url] ? { eligible: false, code: refusals[job.url], message: "Refused" } : { eligible: true, scorecard: { matchScore: 90 } }) as never);
+    (prisma.jobSearchLoop as any).findFirst = async () => ({
+      id: "loop-150", userId, name: "Loop-Campaign-1", dailyApplicationLimit: 10, autoApplyEnabled: true, resumeId, appliedCount: 0, resume: { id: resumeId },
+    });
+
+    const summary = await syncService.syncLoop("loop-150", userId);
+
+    assert.deepEqual(summary.skipped.map((job) => job.code), ["JOB_CLOSED", "UNTRUSTED_SOURCE"]);
+    assert.equal(mockApplications.has(`${userId}:job-1`), false, "A closed job is not added");
+    assert.equal(mockApplications.get(`${userId}:job-2`).status, "SAVED", "The candidate can still apply on the employer's site");
+    assert.equal(mockApplications.get(`${userId}:job-3`).status, "QUEUED");
+  });
+
   await suite.test("5. syncLoop keeps all jobs at SAVED when autoApplyEnabled is false", async () => {
     mockApplications.clear();
     mockQueues.clear();
@@ -383,7 +410,7 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     assert.equal(typeof stats.queuedCount, "number");
     assert.equal(typeof stats.savedCount, "number");
     assert.equal(typeof stats.remainingDailyQuota, "number");
-    assert.equal(stats.dailyLimit, 15);
+    assert.equal(stats.dailyLimit, 10, "The loop asks for 15, but a candidate can queue 10 a day");
   });
 
   await suite.test("7. syncJobToApplication transitions existing MATCHED and DISCOVERED applications consistently through SAVED to QUEUED", async () => {
