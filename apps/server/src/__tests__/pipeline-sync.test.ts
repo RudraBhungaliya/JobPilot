@@ -364,6 +364,14 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     assert.equal(mockApplications.get(`${userId}:job-3`).status, "QUEUED");
   });
 
+  await suite.test("4c. a search does not bring back a removed application", async () => {
+    mockApplications.clear();
+    mockApplications.set(`${userId}:job-1`, { id: "app-removed", userId, jobId: "job-1", status: "ARCHIVED", createdAt: new Date() });
+    const result = await syncService.syncJobToApplication({ userId, jobId: "job-1", loopId: "loop-1", resumeId, autoApply: true });
+    assert.equal(result.status, "ARCHIVED");
+    assert.equal(result.queued, false);
+  });
+
   await suite.test("5. syncLoop keeps all jobs at SAVED when autoApplyEnabled is false", async () => {
     mockApplications.clear();
     mockQueues.clear();

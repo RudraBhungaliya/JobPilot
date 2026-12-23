@@ -4,6 +4,8 @@ import loopExecutionEngine from "./loop-execution.engine.js";
 import logger from "../../core/logger/logger.js";
 import type { CreateLoopDTO, UpdateLoopDTO } from "./loop.types.js";
 
+const FIRST_RUN_GRACE_MS = 5 * 60 * 1000;
+
 export class LoopService {
   async createLoop(userId: string, data: CreateLoopDTO) {
     if (!data.name || !data.targetJobTitles || data.targetJobTitles.length === 0) {
@@ -45,6 +47,8 @@ export class LoopService {
         priorityStrategy: data.priorityStrategy || "RELEVANCE",
         resumeId: resume.id,
         userId,
+        // The app starts the first run itself. The scheduler steps in only if that did not happen.
+        nextRunAt: new Date(Date.now() + FIRST_RUN_GRACE_MS),
       },
       include: {
         resume: true,
