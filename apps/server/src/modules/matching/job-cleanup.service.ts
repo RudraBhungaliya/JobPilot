@@ -3,7 +3,7 @@ import type { ApplicationStatus } from "@jobpilot/database";
 import logger from "../../core/logger/logger.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import ApplicationStateMachine from "../application/application-state-machine.js";
-import jobLiveness from "../sources/job-liveness.service.js";
+import jobLiveness, { parseTrustedPosting } from "../sources/job-liveness.service.js";
 import jobGate from "./job-gate.service.js";
 import jobMatchingService from "./job-matching.service.js";
 
@@ -73,6 +73,13 @@ export class JobCleanupService {
             if (CHOSEN.includes(application.status)) return void summary.kept++;
             if (IN_PROGRESS.includes(application.status)) {
                 if (await this.archive(application.id, "It stopped before the employer confirmed anything. Check your email before applying again.")) summary.stalled++;
+                return;
+            }
+            // Found by a search loop, but no employer lists it and its link is not a job posting that can be checked.
+            // Jobs that the candidate added by hand are left alone.
+            const foundByLoop = job.tags.some((tag) => tag.startsWith("score:"));
+            if (foundByLoop && !opening && !parseTrustedPosting(job.url, boardKey)) {
+                if (await this.archive(application.id, "No employer lists this job, so it could not be verified.")) summary.closed++;
                 return;
             }
             if (candidate) {

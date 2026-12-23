@@ -35,6 +35,19 @@ interface JobSearchLoopsViewProps {
   onOpenPreApplyModal?: () => void;
 }
 
+/** Says what happened to the jobs of a run, and why some were not queued. */
+function queueSummary(data: { dispatchedCount: number; pipelineSync?: { autoApplyEnabled: boolean; remainingDailyQuota: number; skipped?: Array<{ code: string }> } }): string {
+  const sync = data.pipelineSync;
+  if (!sync) return "They could not be added to the queue. Please run the loop again.";
+  if (!sync.autoApplyEnabled) return "Auto-apply is off for this loop, so they were only saved.";
+  const parts = [`${data.dispatchedCount} added to the queue.`];
+  const count = (code: string) => sync.skipped?.filter((job) => job.code === code).length ?? 0;
+  if (count("UNTRUSTED_SOURCE") > 0) parts.push(`${count("UNTRUSTED_SOURCE")} can only be applied to on the employer's site.`);
+  if (count("JOB_CLOSED") > 0) parts.push(`${count("JOB_CLOSED")} had just closed.`);
+  if (sync.remainingDailyQuota === 0) parts.push("Today's limit is reached.");
+  return parts.join(" ");
+}
+
 export function JobSearchLoopsView({
   resumes = [],
   profile,
@@ -189,6 +202,17 @@ export function JobSearchLoopsView({
     }
   };
 
+  const handleToggleAutoApply = async (loop: JobSearchLoop) => {
+    const autoApplyEnabled = !loop.autoApplyEnabled;
+    const res = await fetch(`/api/v1/loops/${loop.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autoApplyEnabled }),
+    }).catch(() => null);
+    if (res?.ok) setLoops((prev) => prev.map((item) => (item.id === loop.id ? { ...item, autoApplyEnabled } : item)));
+    else setRunResultToast({ message: "Auto-apply could not be changed. Please try again.", type: "error" });
+  };
+
   const handleRunLoop = async (loopId: string) => {
     setRunningLoopId(loopId);
     setRunResultToast(null);
@@ -199,7 +223,7 @@ export function JobSearchLoopsView({
         setRunResultToast({
           message: data.discoveredCount === 0
             ? "The search finished, but no open job fits your profile right now. Try a broader title or more locations."
-            : `Found ${data.discoveredCount} jobs that fit your profile, ${data.newlyPersistedCount} of them new. ${data.dispatchedCount} added to the queue.`,
+            : `Found ${data.discoveredCount} jobs that fit your profile, ${data.newlyPersistedCount} of them new. ${queueSummary(data)}`,
           type: "success",
         });
         await fetchLoops();
@@ -815,6 +839,11 @@ export function JobSearchLoopsView({
                     <span>{loop.targetLocations.join(", ") || "Any location"}</span>
                   </div>
                 </div>
+
+                <label className="flex cursor-pointer items-center justify-between text-xs text-[#1D1D1F]">
+                  <span>Auto-apply: add matching jobs to the queue</span>
+                  <input type="checkbox" checked={loop.autoApplyEnabled} onChange={() => handleToggleAutoApply(loop)} className="h-4 w-4 accent-[#0071E3]" />
+                </label>
 
                 {/* Real-time Computed Metrics Grid */}
                 <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#E5E7EB] text-center">
