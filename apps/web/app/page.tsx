@@ -37,6 +37,7 @@ import { InterventionsHub } from "../components/interventions-hub";
 import { historyEntry } from "../lib/history-entry";
 import { EmailUpdates } from "../components/email-updates";
 import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
+import { Mascot } from "../components/mascot";
 import { TRACKER_LABELS, isInQueue, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
 
 export interface JobOpening {
@@ -262,6 +263,8 @@ export default function Home() {
   const [isApplying, setIsApplying] = useState(false);
   const [pipelineFilter, setPipelineFilter] = useState<string>("IN_QUEUE");
   const [isCleaning, setIsCleaning] = useState(false);
+  const [applicationsLoaded, setApplicationsLoaded] = useState(false);
+  const [profileLoaded, setProfileLoaded] = useState(false);
 
   // Human-in-the-Loop Checkpoint Modal
   const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
@@ -465,6 +468,7 @@ export default function Home() {
           };
         });
         setApplications(mapped);
+        setApplicationsLoaded(true);
       }
     } catch {
       // Fallback
@@ -517,6 +521,7 @@ export default function Home() {
       const res = await fetch("/api/v1/profile");
       if (res.ok) {
         const json = await res.json();
+        setProfileLoaded(true);
         if (json?.data) {
           const d = json.data;
           const firstEdu = Array.isArray(d.educations) && d.educations.length > 0 ? d.educations[0] : null;
@@ -3424,6 +3429,26 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
           </div>
         </div>
       )}
+      <Mascot
+        ready={applicationsLoaded && profileLoaded}
+        facts={{
+          profileReady: Boolean(profile.currentTitle && profile.yearsOfExperience != null && profile.skills.length > 0),
+          hasResume: file !== null,
+          jobsShown: jobs.length,
+          jobsHidden: showAllJobs ? 0 : hiddenJobs,
+          loadingJobs,
+          queued: countOf("QUEUED") + countOf("RUNNING"),
+          saved: countOf("SAVED"),
+          needsReview: countOf("NEEDS_INTERVENTION"),
+          removed: countOf("ARCHIVED"),
+          queuedToday: pipelineStats?.appliedTodayCount ?? 0,
+          maxDailyQueue: pipelineStats?.maxDailyQueue ?? 10,
+          minMatchScore: pipelineStats?.minMatchScore ?? 70,
+        }}
+        onNavigate={setCurrentTab}
+        onCleanUp={() => { setCurrentTab("pipeline"); void cleanUpApplications(); }}
+      />
+
       {/* MODAL: PRE-APPLY CANDIDATE PROFILE SETUP */}
       <PreApplyProfileModal
         isOpen={preApplyModalOpen}
