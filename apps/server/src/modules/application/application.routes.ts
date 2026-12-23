@@ -89,6 +89,8 @@ router.post(
     ),
 );
 
+router.post("/:id/live-browser", applicationController.openLiveBrowser.bind(applicationController));
+
 router.delete(
     "/:id",
     applicationController.delete.bind(

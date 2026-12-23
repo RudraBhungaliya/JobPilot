@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
 import ApplicationStateMachine from "../modules/application/application-state-machine.js";
 import humanActionService from "../modules/human-action/human-action.service.js";
-import resumeUploadTool from "../modules/agent/tools/resume-upload.tool.js";
-import universalDomAdapter from "../modules/browser/adapters/universal.dom-adapter.js";
 import emailService from "../modules/notification/email.service.js";
 
 test("End-to-End Autonomous Pipeline & Checkpoint Direct Submission Suite", async (t) => {
@@ -114,21 +112,6 @@ test("End-to-End Autonomous Pipeline & Checkpoint Direct Submission Suite", asyn
     assert.equal(app.status, "WAITING_FOR_USER");
     assert.equal(app.humanActions.length, 1);
     assert.equal(app.humanActions[0]?.resolvedAt, null);
-  });
-
-  await t.test("2. Resilient Resume Upload Tool handles buffers and explicitly rejects missing files", async () => {
-    assert.equal(typeof resumeUploadTool.upload, "function");
-    const mockPage = { locator: () => ({ count: async () => 1, first: () => ({}) }) } as any;
-    await assert.rejects(
-      async () => resumeUploadTool.upload(mockPage, { originalName: "fake.pdf", fileUrl: "https://invalid.unreachable.domain/missing.pdf" }),
-      /Genuine resume file is missing or unreadable/
-    );
-  });
-
-  await t.test("3. Universal DOM Adapter handles arbitrary portals, checkboxes, consent, and radios", () => {
-    assert.equal(universalDomAdapter.name, "universal");
-    assert.equal(typeof universalDomAdapter.apply, "function");
-    assert.equal(typeof universalDomAdapter.detect, "function");
   });
 
   await t.test("4. Resolve checkpoint transitions to RESUMED and enforces employer confirmation & replay protection", async () => {

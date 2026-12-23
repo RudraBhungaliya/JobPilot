@@ -2,6 +2,7 @@ import humanActionRepository from "./human-action.repository.js";
 import applicationRepository from "../application/application.repository.js";
 import auditRepository from "../audit/audit.repository.js";
 import notificationService from "../notification/notification.service.js";
+import { getWebUrl, resolveRecipient } from "../notification/email-recipient.js";
 import { eventEmitter } from "../../core/events/index.js";
 import logger from "../../core/logger/logger.js";
 import { syncAnswersToProfile } from "./profile-sync.helper.js";
@@ -91,7 +92,7 @@ class HumanActionService {
                 },
             });
 
-            const candidateEmail = appRecord?.user?.profile?.email || appRecord?.user?.email;
+            const candidateEmail = resolveRecipient(appRecord?.user);
             const candidateName = appRecord?.user?.profile?.firstName
                 ? `${appRecord.user.profile.firstName} ${appRecord.user.profile.lastName || ""}`.trim()
                 : "Candidate";
@@ -101,16 +102,13 @@ class HumanActionService {
             if (candidateEmail) {
                 const { default: emailService } = await import("../notification/email.service.js");
                 const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
-                const frontendUrl =
-                    process.env.WEB_URL ||
-                    process.env.FRONTEND_URL ||
-                    process.env.NEXT_PUBLIC_APP_URL ||
-                    "http://localhost:3000";
+                const frontendUrl = getWebUrl();
                 const checkpointToken = generateCheckpointToken(input.applicationId, input.userId);
                 const actionUrl = `${frontendUrl}/checkpoint/${input.applicationId}?token=${checkpointToken}`;
 
                 await emailService.sendHumanInterventionAlert({
                     to: candidateEmail,
+                    userId: input.userId,
                     candidateName,
                     jobTitle,
                     companyName,
@@ -167,6 +165,16 @@ class HumanActionService {
                 answers,
             );
 
+        // Before resuming, so that the worker already sees the new profile.
+        try {
+            await syncAnswersToProfile(userId, answers);
+        } catch {
+            // Non-blocking profile enrichment
+        }
+
+        // Older requests for the same application are answered by this one.
+        await humanActionRepository.dismissPending(humanAction.applicationId).catch(() => {});
+
         // Transition application state: WAITING_FOR_USER -> RESUMED
         const { default: ApplicationStateMachine } = await import("../application/application-state-machine.js");
         await ApplicationStateMachine.transition({
@@ -179,13 +187,6 @@ class HumanActionService {
                 },
                 actor: "USER",
         });
-
-        // Enrich candidate profile with any answered missing or declaration fields
-        try {
-            await syncAnswersToProfile(userId, answers);
-        } catch {
-            // Non-blocking profile enrichment
-        }
 
         try {
             const { default: applicationQueueService } = await import("../queue/application-queue.service.js");

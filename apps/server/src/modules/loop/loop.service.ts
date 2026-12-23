@@ -22,16 +22,7 @@ export class LoopService {
     }
 
     if (!resume) {
-      resume = await prisma.resume.create({
-        data: {
-          title: "Primary Engineering Resume",
-          originalName: "Candidate_Resume.pdf",
-          fileUrl: "/resumes/default.pdf",
-          status: "READY",
-          extractedText: "Full Stack Software Engineer with TypeScript, React, Next.js, Node.js, PostgreSQL, Docker, AWS.",
-          userId,
-        },
-      });
+      throw new Error("Upload a resume before creating a search loop.");
     }
 
     const loop = await prisma.jobSearchLoop.create({

@@ -1,11 +1,9 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { JobSearchLoop, ResumeVersion, CandidateProfile } from "../lib/domain-types";
+import { JobSearchLoop, ResumeVersion } from "../lib/domain-types";
 import {
   Activity,
-  Play,
-  Pause,
   Plus,
   Compass,
   CheckCircle,
@@ -15,11 +13,7 @@ import {
   RefreshCw,
   Clock,
   Trash,
-  Sliders,
-  ExternalLink,
-  Award,
   Globe,
-  TrendingUp,
   AlertTriangle,
 } from "./icons";
 
@@ -51,8 +45,8 @@ export function JobSearchLoopsView({
   const activeResumes = resumes || [];
   const activeProfile = {
     fullName: profile?.fullName || "Candidate",
-    email: profile?.email || "candidate@jobpilot.ai",
-    phone: profile?.phone || "+91 9876543210",
+    email: profile?.email || "",
+    phone: profile?.phone || "",
   };
 
   const [loops, setLoops] = useState<JobSearchLoop[]>([]);

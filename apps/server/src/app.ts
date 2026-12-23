@@ -21,7 +21,6 @@ import { loopRoutes, loopExecutionEngine } from "./modules/loop/index.js";
 import eventsRouter from "./modules/events/events.routes.js";
 import crawlerRoutes from "./modules/crawler/crawler.routes.js";
 import sourceBootstrap from "./modules/sources/source.bootstrap.js";
-import domAdapterBootstrap from "./modules/browser/dom-adapter.bootstrap.js";
 import applyBootstrap from "./modules/application/adapters/apply.bootstrap.js";
 import aiRoutes from "./modules/ai/index.js";
 import { analyticsRouter } from "./modules/analytics/index.js";
@@ -29,7 +28,6 @@ import healthRoutes from "./modules/health/health.routes.js";
 import { getEnv } from "./config/env.js";
 
 sourceBootstrap.initialize();
-domAdapterBootstrap.initialize();
 applyBootstrap.initialize();
 
 if (process.env.NODE_ENV !== "test") {

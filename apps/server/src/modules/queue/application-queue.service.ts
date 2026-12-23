@@ -25,8 +25,8 @@ export class ApplicationQueueService {
             });
 
             if (existing) {
-                // If already queued or completed, return existing record
-                if (existing.status === "QUEUED" || existing.status === "PROCESSING" || existing.status === "COMPLETED") {
+                // A waiting application continues only through resumeWaitingJob, after the candidate acts.
+                if (existing.status === "QUEUED" || existing.status === "PROCESSING" || existing.status === "COMPLETED" || existing.status === "WAITING_FOR_USER") {
                     return existing;
                 }
 
@@ -44,6 +44,18 @@ export class ApplicationQueueService {
                 });
             }
 
+            // First, because a worker can claim the record as soon as it exists
+            try {
+                await ApplicationStateMachine.transition({
+                    applicationId: input.applicationId,
+                    newStatus: "QUEUED",
+                    reason: "Application added to persistent execution queue",
+                    actor: "SYSTEM",
+                });
+            } catch (transitionErr) {
+                logger.debug({ transitionErr }, "State machine transition failed during enqueue");
+            }
+
             // Create new persistent database queue record
             const queueRecord = await prisma.applicationQueue.create({
                 data: {
@@ -55,18 +67,6 @@ export class ApplicationQueueService {
                     availableAt: input.availableAt || new Date(),
                 },
             });
-
-            // Sync application state machine to QUEUED
-            try {
-                await ApplicationStateMachine.transition({
-                    applicationId: input.applicationId,
-                    newStatus: "QUEUED",
-                    reason: "Application added to persistent execution queue",
-                    actor: "SYSTEM",
-                });
-            } catch (transitionErr) {
-                logger.debug({ transitionErr }, "State machine transition failed during enqueue");
-            }
 
             return queueRecord;
         } catch (err) {
@@ -187,6 +187,20 @@ export class ApplicationQueueService {
         }
     }
 
+    /** Claims one application, unless something else is already working on it. */
+    async claim(applicationId: string, workerId: string) {
+        const claimed = await prisma.applicationQueue.updateMany({
+            where: { applicationId, status: { in: ["QUEUED", "RETRYING"] } },
+            data: { status: "PROCESSING", lockedAt: new Date(), lockedBy: workerId, startedAt: new Date(), attempts: { increment: 1 } },
+        });
+        return claimed.count === 0 ? null : prisma.applicationQueue.findUnique({ where: { applicationId } });
+    }
+
+    async extendLock(applicationId: string): Promise<void> {
+        await prisma.applicationQueue.updateMany({ where: { applicationId, status: "PROCESSING" }, data: { lockedAt: new Date() } })
+            .catch((error) => logger.warn("Queue lock could not be extended", { applicationId, error: String(error).slice(0, 200) }));
+    }
+
     /**
      * Mark queue item as successfully finished
      */
@@ -265,10 +279,14 @@ export class ApplicationQueueService {
                 where: { applicationId },
             });
 
-            if (!queueRecord) return null;
+            if (!queueRecord) {
+                const application = await prisma.application.findUnique({ where: { id: applicationId }, select: { userId: true } });
+                return application && await prisma.applicationQueue.create({ data: { applicationId, userId: application.userId, status: "QUEUED" } });
+            }
 
-            const updated = await prisma.applicationQueue.update({
-                where: { id: queueRecord.id },
+            // A worker may have claimed it already, and must not be interrupted.
+            await prisma.applicationQueue.updateMany({
+                where: { id: queueRecord.id, status: { not: "PROCESSING" } },
                 data: {
                     status: "QUEUED",
                     availableAt: new Date(),
@@ -285,8 +303,9 @@ export class ApplicationQueueService {
                 data: { failureReason: null },
             }).catch(() => null);
 
+            const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true } });
             try {
-                await ApplicationStateMachine.transition({
+                if (current?.status !== "RESUMED") await ApplicationStateMachine.transition({
                     applicationId,
                     newStatus: "RESUMED",
                     reason: "User verification cleared; resuming submission pipeline.",
@@ -297,7 +316,7 @@ export class ApplicationQueueService {
                 logger.debug({ stateErr }, "State machine transition failed during resumeWaitingJob");
             }
 
-            return updated;
+            return await prisma.applicationQueue.findUnique({ where: { id: queueRecord.id } });
         } catch (err) {
             logger.debug({ err }, "ApplicationQueueService.resumeWaitingJob error");
             return null;

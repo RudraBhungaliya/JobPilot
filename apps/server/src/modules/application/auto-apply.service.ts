@@ -10,6 +10,11 @@ import humanActionService from "../human-action/human-action.service.js";
 import applyAdapterRegistry from "./adapters/apply-adapter.registry.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
+import type { StopKind } from "../agent/tools/form.tool.js";
+import type { ATSExecutionResult } from "../ats/adapters/base.adapter.js";
+import logger from "../../core/logger/logger.js";
+import checkpoints from "./application-checkpoint.service.js";
+import { questionsFor } from "./application-questions.js";
 
 export interface AutoApplyRequestInput {
     jobId?: string;
@@ -33,6 +38,20 @@ export interface AutoApplyRequestInput {
     };
 }
 
+/**
+ * Whether the candidate explicitly approved sending this application. A request
+ * that was dismissed or resolved without an answer is not an approval.
+ */
+export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>): boolean {
+    return actions.some((action) => {
+        if (!action.resolvedAt || !Array.isArray(action.questions)) return false;
+        const asked = action.questions.some((question) => question?.type === "approval" || /^submission[_-]approval$/.test(question?.selector ?? ""));
+        const answers = (action.answers ?? {}) as Record<string, unknown>;
+        const answer = answers.submission_approval ?? answers["submission-approval"] ?? answers.pre_submission_approval;
+        return asked && /^(true|yes|approved?)$/i.test(String(answer ?? "").trim());
+    });
+}
+
 export class AutoApplyService {
     /**
      * Step 1: Validate User, Profile, Resume, and Job, then create & queue Application
@@ -42,7 +61,8 @@ export class AutoApplyService {
         if (input.profileData && typeof input.profileData === "object") {
             try {
                 const { default: profileRepository } = await import("../profile/profile.repository.js");
-                await profileRepository.update(userId, input.profileData);
+                const { updateProfileSchema } = await import("../profile/profile.validators.js");
+                await profileRepository.update(userId, updateProfileSchema.parse(input.profileData));
             } catch (err) {
                 console.warn("[AutoApplyService] Failed to auto-save inline profileData:", err);
             }
@@ -72,27 +92,14 @@ export class AutoApplyService {
             throw new Error("Candidate name, email, and phone are required before queueing an application.");
         }
 
-        // Auto-heal education and experience if available in profile scalar fields
-        if ((!profile.educations || profile.educations.length === 0) && (profile as any).institution) {
-            try {
-                const newEdu = await prisma.profileEducation.create({
-                    data: {
-                        profileId: profile.id,
-                        institution: (profile as any).institution,
-                        degree: (profile as any).highestDegree || "Undergraduate Degree",
-                        currentlyStudying: true,
-                    },
-                });
-                profile.educations = [newEdu as any];
-            } catch {}
-        }
-        if ((!profile.experiences || profile.experiences.length === 0) && profile.currentCompany) {
+        // Forms ask for work history, so list the current job there too.
+        if ((!profile.experiences || profile.experiences.length === 0) && profile.currentCompany && profile.currentTitle) {
             try {
                 const newExp = await prisma.profileExperience.create({
                     data: {
                         profileId: profile.id,
                         company: profile.currentCompany,
-                        title: profile.currentTitle || "Software Engineer",
+                        title: profile.currentTitle,
                         currentlyWorking: true,
                     },
                 });
@@ -184,16 +191,22 @@ export class AutoApplyService {
             if (existingJob) {
                 job = existingJob;
             } else {
+                // The stored opening holds the employer's own text, which the
+                // browser never sends, and which tailoring depends on.
+                const { default: openings } = await import("../sources/job-opening.repository.js");
+                const stored = await openings.findByUrl(jobUrl);
                 job = await prisma.job.create({
                     data: {
+                        description: stored?.description || undefined,
+                        workMode: stored?.workMode ?? undefined,
                         userId,
                         companyId: company.id,
                         title: input.discoveredJob.title,
                         location: input.discoveredJob.location || "Remote",
                         url: jobUrl,
                         status: "SAVED",
-                        atsProvider: input.discoveredJob.atsProvider || undefined,
-                        salaryRange: input.discoveredJob.salaryINR || undefined,
+                        atsProvider: stored?.source ?? (input.discoveredJob.atsProvider || undefined),
+                        salaryRange: stored?.salaryText ?? undefined,
                         tags: input.discoveredJob.tags || [],
                     },
                     include: { company: true },
@@ -329,7 +342,9 @@ export class AutoApplyService {
      */
     async execute(queueJob: any): Promise<boolean> {
         const queueJobId = queueJob.id;
-        console.log(`[AutoApplyService] 🚀 Processing ApplicationQueue #${queueJobId}`);
+        // Long forms take longer than the queue's lock lasts.
+        const heartbeat = setInterval(() => void applicationQueueService.extendLock(queueJob.applicationId), 60_000);
+        heartbeat.unref();
 
         try {
             // 1. Fetch the full Application record with all relations
@@ -401,6 +416,28 @@ export class AutoApplyService {
                 return false;
             }
 
+            const checkpoint = await checkpoints.load(fullApp.id);
+            if (checkpoint) {
+                const outcome = await checkpoints.findOutcome(fullApp.id, checkpoint.pausedAt ?? checkpoint.updatedAt);
+                if (outcome === "submitted") {
+                    await ApplicationStateMachine.transition({
+                        applicationId: fullApp.id,
+                        newStatus: "SUBMITTING",
+                        reason: "The candidate confirmed that the application was submitted.",
+                        actor: "USER",
+                    });
+                    await this.complete(queueJobId, fullApp, { submissionEvidence: "Confirmed by the candidate", method: "CANDIDATE" });
+                    return true;
+                }
+                if (checkpoint.submitAttempted) {
+                    // Sending it again could apply twice, so only the candidate can allow that.
+                    if (outcome !== "retry") {
+                        return await this.pause(queueJobId, fullApp, "unconfirmed", "The application was sent, but the employer's site did not confirm it.");
+                    }
+                    await checkpoints.allowResubmission(fullApp.id);
+                }
+            }
+
             // 3. Candidate profile & resume validation (Missing Fields HITL)
             let profile = fullApp.user?.profile;
             if (!profile && fullApp.profileId) {
@@ -415,47 +452,6 @@ export class AutoApplyService {
                         profileProjects: true,
                     },
                 });
-            }
-
-            // Auto-heal education and experience from past resolved human actions or answers if empty
-            if (profile && ((!profile.educations || profile.educations.length === 0) || (!profile.experiences || profile.experiences.length === 0))) {
-                try {
-                    const resolvedActions = await prisma.humanAction.findMany({
-                        where: { userId: queueJob.userId, resolvedAt: { not: null } },
-                        orderBy: { resolvedAt: "desc" },
-                        take: 5,
-                    });
-                    for (const act of resolvedActions) {
-                        const ans: any = act.answers || {};
-                        const eduVal = ans["missing-field-education-history"] || ans["Education History"] || ans["education"] || ans["highestDegree"];
-                        const expVal = ans["missing-field-work-experience"] || ans["Work Experience"] || ans["experience"];
-                        if (eduVal && (!profile.educations || profile.educations.length === 0)) {
-                            const newEdu = await prisma.profileEducation.create({
-                                data: {
-                                    profileId: profile.id,
-                                    institution: String(eduVal).split(",")[0] || String(eduVal),
-                                    degree: String(eduVal).split(",")[1]?.trim() || "Undergraduate Degree",
-                                    currentlyStudying: true,
-                                },
-                            });
-                            profile.educations = [newEdu as any];
-                        }
-                        if (expVal && (!profile.experiences || profile.experiences.length === 0)) {
-                            const newExp = await prisma.profileExperience.create({
-                                data: {
-                                    profileId: profile.id,
-                                    company: String(expVal).split("@")[1]?.trim() || String(expVal),
-                                    title: String(expVal).split("@")[0]?.trim() || profile.currentTitle || "Software Engineer",
-                                    description: String(expVal),
-                                    currentlyWorking: true,
-                                },
-                            });
-                            profile.experiences = [newExp as any];
-                        }
-                    }
-                } catch {
-                    // Safe fallback
-                }
             }
 
             const missingCritical: string[] = [];
@@ -495,14 +491,10 @@ export class AutoApplyService {
             const atsProvider = this.detectAtsProvider(jobUrl, jobOpening.atsProvider);
 
             // Pre-submission approval check when configured
-        const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
+            const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
             if (requireApproval) {
                 const existingActions = await humanActionService.getAllActions(queueJob.userId, fullApp.id).catch(() => []);
-                const alreadyApproved = existingActions.some((a) =>
-                    a.resolvedAt !== null &&
-                    Array.isArray(a.questions) &&
-                    (a.questions as any[]).some((q: any) => q.type === "approval" || q.selector === "submission_approval" || q.selector === "submission-approval")
-                );
+                const alreadyApproved = isSubmissionApproved(existingActions);
 
                 if (!alreadyApproved) {
                     await humanActionService.createAction({
@@ -598,230 +590,112 @@ export class AutoApplyService {
             const apiResult = await applyAdapterRegistry.tryApiApply(adapterInput);
             if (apiResult.success === true) {
                 console.log(`[AutoApplyService] ✅ Official API apply succeeded for #${fullApp.id}`);
-                const confCode = apiResult.confirmationId || "API-OFFICIAL-CONFIRMED";
-                await applicationQueueService.markCompleted(queueJobId, {
+                await this.complete(queueJobId, fullApp, {
                     atsProvider,
-                    jobUrl,
-                    confirmationId: confCode,
-                    confirmationCode: confCode,
+                    confirmationId: apiResult.confirmationId,
+                    confirmationCode: apiResult.confirmationId,
                     verifiedSubmission: true,
-                    completedAt: new Date().toISOString(),
                     method: "API",
                 });
-
-                await auditService.create(queueJob.userId, {
-                    action: "APPLICATION_SUBMITTED",
-                    description: `Application submitted via official ${atsProvider} API for ${jobOpening.title} at ${companyName}`,
-                    applicationId: fullApp.id,
-                    jobId: jobOpening.id,
-                });
-
-                await notificationService.create(queueJob.userId, {
-                    type: "APPLICATION_SUBMITTED",
-                    title: "Application Submitted Successfully",
-                    message: `Your application for ${jobOpening.title} at ${companyName} was submitted and verified via ${atsProvider}.`,
-                    applicationId: fullApp.id,
-                });
-
                 return true;
             }
 
-            // 10. Path B: Real Playwright ATS Browser Adapter
-            console.log(`[AutoApplyService] Running Playwright ATS Adapter for ${atsProvider} on ${jobUrl}`);
+            // 10. Path B: fill in the employer's own form in a browser
             const { applyService } = await import("../browser/apply.service.js");
-            let adapterResult = null;
+            const result = await applyService.applyWithAdapter({
+                userId: queueJob.userId,
+                applicationId: fullApp.id,
+                jobId: jobOpening.id,
+                jobTitle: jobOpening.title,
+                companyName,
+                url: jobUrl,
+                resumeId: fullApp.resumeId,
+                resumeFilePath: fullApp.resume?.fileUrl,
+                resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
+                coverLetter: fullApp.coverLetterText ?? undefined,
+                candidateProfile: candidateContext || profile,
+            });
 
-            let resumeBuffer: Buffer | undefined;
-            if (fullApp.resume?.fileUrl && !/^https?:\/\//i.test(fullApp.resume.fileUrl)) {
-                try {
-                    const fs = await import("node:fs/promises");
-                    resumeBuffer = await fs.readFile(fullApp.resume.fileUrl);
-                } catch {
-                    // Unreadable local path; ResumeUploadTool handles fallback/reporting
-                }
-            }
-
-            try {
-                adapterResult = await applyService.applyWithAdapter({
-                    userId: queueJob.userId,
-                    applicationId: fullApp.id,
-                    jobId: jobOpening.id,
-                    jobTitle: jobOpening.title,
-                    companyName,
-                    url: jobUrl,
-                    resumeId: fullApp.resumeId,
-                    resumeFilePath: fullApp.resume?.fileUrl,
-                    resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
-                    resumeBuffer,
-                    candidateProfile: candidateContext || profile,
-                });
-            } catch (adapterErr: any) {
-                console.warn("[AutoApplyService] Playwright adapter run encountered error:", adapterErr.message);
-                adapterResult = {
-                    success: false,
-                    status: "FAILED" as const,
-                    failureReason: adapterErr.message,
-                };
-            }
-
-            // A. Security Challenge / CAPTCHA / 2FA / Email Verification / Missing Form Fields Checkpoint (HITL)
-            if (adapterResult.status === "WAITING_FOR_USER" || adapterResult.requiresHumanVerification) {
-                const reason = adapterResult.failureReason || `${adapterResult.verificationType || "Security verification"} challenge required.`;
-                console.log(`[AutoApplyService] ⚠️ HITL required for App #${fullApp.id}: ${reason}`);
-
-                const missingFieldsMeta = Array.isArray(adapterResult.metadata?.missingFields)
-                    ? (adapterResult.metadata!.missingFields as string[]).filter(Boolean)
-                    : [];
-
-                let questions: Array<{ selector: string; label: string; type: string; required: boolean; hint?: string }>;
-                let verType = adapterResult.verificationType || "SECURITY_CHALLENGE";
-
-                if (missingFieldsMeta.length > 0 && !adapterResult.requiresHumanVerification) {
-                    verType = "MISSING_FORM_FIELDS";
-                    questions = missingFieldsMeta.map((fieldLabel) => ({
-                        selector: fieldLabel,
-                        label: fieldLabel,
-                        type: /sponsor|authoriz|18|consent|agree|relocate|yes\/no/i.test(fieldLabel) ? "boolean" : "text",
-                        required: true,
-                        hint: `Employer application form requires an answer for "${fieldLabel}".`,
-                    }));
-                } else {
-                    let qType = "verification";
-                    let qHint = "Please complete the verification challenge on the careers portal.";
-                    if (/captcha|turnstile|recaptcha|hcaptcha|arkose|waf/i.test(verType) || /captcha|puzzle/i.test(reason)) {
-                        qType = "captcha";
-                        qHint = "Solve the CAPTCHA challenge or bot puzzle on the application page.";
-                    } else if (/2fa|otp|passcode/i.test(verType) || /2fa|otp|passcode|6-digit/i.test(reason)) {
-                        qType = "2fa";
-                        qHint = "Enter the 2FA / OTP verification code sent to your mobile or email.";
-                    } else if (/email/i.test(verType) || /email.*verif/i.test(reason)) {
-                        qType = "email_verification";
-                        qHint = "Click the verification link sent to your email or enter the verification code.";
-                    } else if (/auth|account|sign.?in/i.test(verType)) {
-                        qType = "security_challenge";
-                        qHint = "Complete employer portal login / authentication challenge.";
-                    }
-
-                    questions = [{
-                        selector: "security-challenge",
-                        label: reason,
-                        type: qType,
-                        required: true,
-                        hint: qHint,
-                    }];
-                }
-
-                await humanActionService.createAction({
-                    userId: queueJob.userId,
-                    applicationId: fullApp.id,
-                    questions,
-                });
-
-                await applicationQueueService.markWaitingForUser(
-                    queueJobId,
-                    reason,
-                    {
-                        checkpointUrl: jobUrl,
-                        atsProvider,
-                        type: verType,
-                        metadata: adapterResult.metadata,
-                    }
-                );
-                return false;
-            }
-
-            // B. Already applied detected on portal
-            if (adapterResult.failureReason && /already applied|previously applied|application already exists/i.test(adapterResult.failureReason)) {
-                console.log(`[AutoApplyService] Candidate already applied on portal for App #${fullApp.id}`);
-                await applicationQueueService.markCompleted(queueJobId, {
+            if (result.success === true && result.status === "SUBMITTED") {
+                await this.complete(queueJobId, fullApp, {
                     atsProvider,
-                    jobUrl,
-                    completedAt: new Date().toISOString(),
-                    alreadyApplied: true,
-                });
-
-                await notificationService.create(queueJob.userId, {
-                    type: "APPLICATION_STATUS",
-                    title: "Application Already on File",
-                    message: `Employer already has your application on file for ${jobOpening.title} at ${companyName}.`,
-                    applicationId: fullApp.id,
-                });
-                return true;
-            }
-
-            // C. Real External Confirmation Verified
-            if (adapterResult.success === true && adapterResult.status === "SUBMITTED") {
-                console.log(`[AutoApplyService] ✅ Real external confirmation verified for App #${fullApp.id}`);
-                const confCode = adapterResult.confirmationId || "VERIFIED-PORTAL-SUBMISSION";
-                await applicationQueueService.markCompleted(queueJobId, {
-                    atsProvider,
-                    jobUrl,
-                    confirmationId: confCode,
-                    confirmationCode: confCode,
+                    confirmationId: result.confirmationId,
+                    confirmationCode: result.confirmationId,
                     verifiedSubmission: true,
-                    completedAt: new Date().toISOString(),
-                    metadata: adapterResult.metadata,
+                    metadata: result.metadata,
                     method: "PLAYWRIGHT",
                 });
-
-                await auditService.create(queueJob.userId, {
-                    action: "APPLICATION_SUBMITTED",
-                    description: `Application submitted and verified via Playwright for ${jobOpening.title} at ${companyName}`,
-                    applicationId: fullApp.id,
-                    jobId: jobOpening.id,
-                });
-
-                await notificationService.create(queueJob.userId, {
-                    type: "APPLICATION_SUBMITTED",
-                    title: "Application Submitted Successfully",
-                    message: `Your application for ${jobOpening.title} at ${companyName} was submitted and verified.`,
-                    applicationId: fullApp.id,
-                });
-
+                return true;
+            }
+            if (result.stop === "already_applied") {
+                await this.complete(queueJobId, fullApp, { atsProvider, alreadyApplied: true, submissionEvidence: "The employer already has this application on file" });
                 return true;
             }
 
-            // D. Submission Failed - Handle retries and backoff
-            const failureReason = adapterResult.failureReason || "Submission could not be verified on external portal.";
-            const isTransient =
-                !failureReason.toLowerCase().includes("closed") &&
-                !failureReason.toLowerCase().includes("not accepting") &&
-                !failureReason.toLowerCase().includes("expired") &&
-                !failureReason.toLowerCase().includes("no longer available") &&
-                !failureReason.toLowerCase().includes("not found");
-
-            const attempts = queueJob.attempts ?? 1;
-            const maxAttempts = queueJob.maxAttempts ?? 3;
-            const hasRetriesLeft = attempts < maxAttempts;
-
-            console.warn(`[AutoApplyService] ❌ Submission failed for App #${fullApp.id}: ${failureReason} (attempt ${attempts}/${maxAttempts})`);
-
-            if (!hasRetriesLeft) {
-                await ApplicationStateMachine.transition({
-                    applicationId: fullApp.id,
-                    newStatus: "FAILED",
-                    reason: `Submission failed after ${maxAttempts} attempts: ${failureReason}`,
-                    actor: "QUEUE_WORKER",
-                });
-            }
-
-            await applicationQueueService.markFailed(queueJobId, failureReason, isTransient && hasRetriesLeft);
-
-            if (!hasRetriesLeft) {
+            const reason = result.failureReason || "The application could not be completed on the employer's site.";
+            if (result.stop === "closed") {
+                await checkpoints.clear(fullApp.id);
+                await applicationQueueService.markFailed(queueJobId, reason, false);
                 await notificationService.create(queueJob.userId, {
                     type: "APPLICATION_FAILED",
-                    title: "Application Submission Failed",
-                    message: `Could not submit to ${companyName} for ${jobOpening.title} after ${maxAttempts} attempts: ${failureReason}`,
+                    title: "Job No Longer Available",
+                    message: `${jobOpening.title} at ${companyName} is no longer accepting applications.`,
                     applicationId: fullApp.id,
                 });
+                return false;
             }
-
-            return false;
-        } catch (err: any) {
-            console.error(`[AutoApplyService] Unexpected exception executing queueJob #${queueJobId}:`, err);
-            await applicationQueueService.markFailed(queueJobId, err.message || "Unexpected execution failure", true);
-            return false;
+            const kind = result.stop ?? (result.requiresHumanVerification ? "challenge" : "error");
+            return await this.pause(queueJobId, fullApp, kind, reason, result);
+        } catch (error) {
+            const message = error instanceof Error ? error.message.split("\n")[0]! : "Unexpected error";
+            logger.error("Application stopped on an error", { applicationId: queueJob.applicationId, error: error instanceof Error ? error.stack : String(error) });
+            const application = await prisma.application.findUnique({ where: { id: queueJob.applicationId }, include: { job: { include: { company: true } } } });
+            if (!application) {
+                await applicationQueueService.markFailed(queueJobId, message, false);
+                return false;
+            }
+            // An error after pressing submit does not mean that nothing was sent.
+            const attempted = (await checkpoints.load(application.id).catch(() => null))?.submitAttempted === true;
+            return await this.pause(queueJobId, application, attempted ? "unconfirmed" : "error", message);
+        } finally {
+            clearInterval(heartbeat);
         }
+    }
+
+    private async complete(queueJobId: string, application: any, evidence: Record<string, unknown>): Promise<void> {
+        const role = `${application.job.title} at ${application.job.company?.name || "Company"}`;
+        await applicationQueueService.markCompleted(queueJobId, { ...evidence, jobUrl: application.job.url, completedAt: new Date().toISOString() });
+        await checkpoints.clear(application.id);
+        await auditService.create(application.userId, {
+            action: "APPLICATION_SUBMITTED",
+            description: `Application submitted for ${role}`,
+            applicationId: application.id,
+            jobId: application.jobId,
+        });
+        await notificationService.create(application.userId, {
+            type: evidence.alreadyApplied ? "APPLICATION_STATUS" : "APPLICATION_SUBMITTED",
+            title: evidence.alreadyApplied ? "Application Already on File" : "Application Submitted Successfully",
+            message: evidence.alreadyApplied ? `The employer already has your application for ${role}.` : `Your application for ${role} was submitted.`,
+            applicationId: application.id,
+        });
+    }
+
+    /** Saves where the application stopped and waits for the candidate. Nothing continues by itself. */
+    private async pause(queueJobId: string, application: any, kind: StopKind, reason: string, result?: ATSExecutionResult): Promise<false> {
+        await checkpoints.pause(application.id, kind, reason, application.job.url)
+            .catch((error) => logger.error("Checkpoint could not be saved", { applicationId: application.id, error: String(error).slice(0, 300) }));
+        await humanActionService.createAction({
+            userId: application.userId,
+            applicationId: application.id,
+            questions: questionsFor(kind, reason, result),
+        });
+        await applicationQueueService.markWaitingForUser(queueJobId, reason, {
+            type: kind,
+            verificationType: result?.verificationType,
+            checkpointUrl: application.job.url,
+            metadata: result?.metadata,
+        });
+        return false;
     }
 }
 

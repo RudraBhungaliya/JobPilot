@@ -7,16 +7,10 @@ import {
   AlertTriangle,
   ExternalLink,
   CheckCircle2,
-  Clock,
-  Sparkles,
   ArrowRight,
   RefreshCw,
-  Building2,
   Key,
   HelpCircle,
-  FileCheck,
-  Send,
-  SlidersHorizontal,
 } from "lucide-react";
 
 export interface InterventionApplication {
@@ -40,19 +34,16 @@ export interface InterventionApplication {
 
 interface InterventionsHubProps {
   applications: any[];
-  onResolveCheckpoint: (appId: string, answers: Record<string, any>) => Promise<void>;
   onRefresh?: () => void;
   onOpenDirectCheckpoint?: (appId: string) => void;
 }
 
 export function InterventionsHub({
   applications,
-  onResolveCheckpoint,
   onRefresh,
   onOpenDirectCheckpoint,
 }: InterventionsHubProps) {
   const [filterType, setFilterType] = useState<string>("ALL");
-  const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   // Filter paused / waiting applications in real-time
   const waitingApps = applications.filter(
@@ -103,22 +94,6 @@ export function InterventionsHub({
     return classification.type === filterType;
   });
 
-  const handleQuickResolve = async (appId: string) => {
-    setResolvingId(appId);
-    try {
-      await onResolveCheckpoint(appId, {
-        approved: true,
-        action: "CONTINUE_SUBMISSION",
-        resolvedAt: new Date().toISOString(),
-      });
-      if (onRefresh) onRefresh();
-    } catch (e) {
-      console.error("Failed to quick resolve checkpoint", e);
-    } finally {
-      setResolvingId(null);
-    }
-  };
-
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Top Header & Metrics Banner */}
@@ -157,7 +132,7 @@ export function InterventionsHub({
         </div>
 
         {/* Quick KPI stats */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-[#E5E7EB]">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-6 pt-5 border-t border-[#E5E7EB]">
           <div className="bg-[#F5F5F7] rounded-xl p-3.5 border border-[#E5E7EB]">
             <span className="text-[12px] font-medium text-[#6E6E73]">Total Interventions</span>
             <div className="text-xl font-bold text-[#1D1D1F] mt-0.5">{waitingApps.length}</div>
@@ -173,10 +148,6 @@ export function InterventionsHub({
             <div className="text-xl font-bold text-[#0071E3] mt-0.5">
               {waitingApps.filter((a) => classifyIntervention(a).type === "2FA").length}
             </div>
-          </div>
-          <div className="bg-[#F5F5F7] rounded-xl p-3.5 border border-[#E5E7EB]">
-            <span className="text-[12px] font-medium text-[#248A3D]">Avg Playwright Fill</span>
-            <div className="text-xl font-bold text-[#248A3D] mt-0.5">85% Complete</div>
           </div>
         </div>
       </div>
@@ -222,8 +193,8 @@ export function InterventionsHub({
           {filteredApps.map((app) => {
             const classification = classifyIntervention(app);
             const Icon = classification.icon;
-            const companyName = app.company?.name || app.companyName || "Company";
-            const jobTitle = app.jobTitle || app.title || "Software Engineer";
+            const companyName = (typeof app.company === "string" ? app.company : app.company?.name) || app.companyName || "Company";
+            const jobTitle = app.jobTitle || app.title || "Job";
             const portalUrl = app.checkpointUrl || app.jobUrl || app.canonicalUrl || app.url;
             const checkpointId = app.id;
 
@@ -287,19 +258,6 @@ export function InterventionsHub({
                   </div>
                 </div>
 
-                {/* Half-Filled Progress Bar */}
-                <div className="bg-[#F5F5F7] rounded-xl p-3 border border-[#E5E7EB] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 text-[#6E6E73]">
-                    <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />
-                    <span>
-                      <strong className="text-[#1D1D1F]">Half-Filled Status:</strong> Playwright completed applicant profile, contact details, resume PDF upload, and standard questions.
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-mono font-bold text-[#248A3D] bg-[#34C759]/10 px-2.5 py-0.5 rounded-full border border-[#34C759]/20">
-                    85% Autofilled
-                  </span>
-                </div>
-
                 {/* Bottom Actions Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                   <div className="flex items-center gap-2">
@@ -325,25 +283,6 @@ export function InterventionsHub({
                       <span>Fix & Continue Application</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </Link>
-
-                    {/* Quick Resume Button */}
-                    <button
-                      disabled={resolvingId === app.id}
-                      onClick={() => handleQuickResolve(app.id)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-[#248A3D] bg-[#34C759]/10 hover:bg-[#34C759]/20 border border-[#34C759]/30 transition cursor-pointer disabled:opacity-50"
-                    >
-                      {resolvingId === app.id ? (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          <span>Resuming...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#34C759]" />
-                          <span>Quick Resume</span>
-                        </>
-                      )}
-                    </button>
                   </div>
                 </div>
               </div>

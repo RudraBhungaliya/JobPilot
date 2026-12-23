@@ -1,5 +1,4 @@
 import applicationTool from "../tools/application.tool.js";
-import submissionVerificationTool from "../tools/submission-verification.tool.js";
 
 import type {
   AgentStateType,
@@ -41,7 +40,7 @@ class VerifyNode {
       };
     }
 
-    if (application.status !== "SUBMITTED") {
+    if (application.status !== "SUBMITTED" && application.status !== "APPLIED") {
       return {
         application: {
           id: application.id,

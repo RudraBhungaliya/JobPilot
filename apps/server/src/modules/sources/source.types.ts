@@ -4,6 +4,8 @@ export interface SourceSearchInput {
     remote?: boolean;
     tier?: 'MNC' | 'SEMI_MNC' | 'STARTUP' | 'ALL' | string;
     companyTier?: 'MNC' | 'SEMI_MNC' | 'STARTUP' | 'ALL';
+    /** Only openings a candidate in India can take. */
+    indiaOnly?: boolean;
 }
 
 export interface SourceJob {
@@ -14,6 +16,14 @@ export interface SourceJob {
     location?: string;
     description: string;
     source : string;
+    applyUrl?: string;
+    department?: string;
+    employmentType?: string;
+    workMode?: string;
+    /** Only present when the employer published it. */
+    salaryText?: string;
+    skills?: string[];
+    publishedAt?: Date;
 }
 
 export interface JobSource {
@@ -23,4 +33,4 @@ export interface JobSource {
     ) : Promise<SourceJob[]>;
 }
 
-export type SearchOptions = SourceSearchInput;
+export type SearchOptions = SourceSearchInput;

@@ -1,6 +1,9 @@
 import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
 import emailService from "../notification/email.service.js";
+import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
+import { getWebUrl, resolveCandidateName, resolveRecipient } from "../notification/email-recipient.js";
 
 export interface StateTransitionRequest {
     applicationId: string;
@@ -112,7 +115,7 @@ export class ApplicationStateMachine {
                 data: {
                     status: req.newStatus,
                     appliedAt: req.newStatus === "APPLIED" || req.newStatus === "SUBMITTED" ? (application.appliedAt || new Date()) : application.appliedAt,
-                    failureReason: req.newStatus === "FAILED" ? req.reason : application.failureReason,
+                    failureReason: ["FAILED", "WAITING_FOR_USER"].includes(req.newStatus) ? req.reason : application.failureReason,
                     confirmationCode: confirmationCodeToPersist,
                 },
             });
@@ -166,7 +169,7 @@ export class ApplicationStateMachine {
             } else if (req.newStatus === "QUEUED" || req.newStatus === "RESUMED") {
                 emailService.clearApplicationAlertHistory(req.applicationId);
                 await prisma.applicationQueue.updateMany({
-                    where: { applicationId: req.applicationId },
+                    where: { applicationId: req.applicationId, status: { not: "PROCESSING" } },
                     data: {
                         status: "QUEUED",
                         lockedAt: null,
@@ -177,6 +180,9 @@ export class ApplicationStateMachine {
         } catch {
             // Queue record sync non-blocking
         }
+
+        // 1c. The agent run that started this application follows its status
+        await agentRunStatusService.syncForApplication(req.applicationId);
 
         // 2. Realtime SSE event emission to connected web clients
         try {
@@ -193,137 +199,92 @@ export class ApplicationStateMachine {
             // Non-blocking realtime event failure
         }
 
-        // 3. Dispatch real email notification if human intervention is required (Idempotent)
+        // 3. Tell the candidate. Email failures never affect the application state,
+        //    and the in-app notification is recorded whether or not the email is sent.
         if (req.newStatus === "WAITING_FOR_USER" || req.newStatus === "VERIFICATION_PENDING") {
-            const alreadyNotifiedIntervention = await prisma.notification.findFirst({
+            await this.notifyInterventionRequired(application, req);
+        } else if (isEmailedTransition(currentStatus, req.newStatus)) {
+            await this.notifyStatusChange(application, updatedApp, req);
+        }
+
+        return { application: updatedApp, transition: transitionRecord };
+    }
+
+    private static async notifyInterventionRequired(application: any, req: StateTransitionRequest) {
+        const role = `${application.job.title} at ${application.job.company.name}`;
+        const reason = req.reason || "The employer's site asked for a verification step.";
+        const to = resolveRecipient(application.user);
+        if (to) {
+            try {
+                const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
+                const token = generateCheckpointToken(application.id, application.userId);
+                await emailService.sendHumanInterventionAlert({
+                    to,
+                    candidateName: resolveCandidateName(application.user.profile),
+                    jobTitle: application.job.title,
+                    companyName: application.job.company.name,
+                    actionUrl: `${getWebUrl()}/checkpoint/${application.id}?token=${token}`,
+                    jobOpeningUrl: application.job.url,
+                    reason,
+                    verificationType: req.metadata?.verificationType,
+                    jobLocation: application.job.location,
+                    applicationId: application.id,
+                    userId: application.userId,
+                    remainingFields: req.metadata?.missingFields,
+                });
+            } catch (err) {
+                console.error("[StateMachine] Intervention email failed:", err);
+            }
+        }
+
+        try {
+            const recent = await prisma.notification.findFirst({
                 where: {
                     applicationId: application.id,
                     type: "HUMAN_ACTION_REQUIRED",
                     createdAt: { gte: new Date(Date.now() - 30 * 60 * 1000) },
                 },
             });
-
-            const shouldSendInterventionAlert = !alreadyNotifiedIntervention;
-
-            if (shouldSendInterventionAlert) {
-                const candidateEmail = application.user.email || application.user.profile?.email;
-                const candidateName = application.user.profile?.firstName
-                    ? `${application.user.profile.firstName} ${application.user.profile.lastName || ""}`.trim()
-                    : "Candidate";
-
-                if (candidateEmail) {
-                    try {
-                        const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-                        const { generateCheckpointToken } = await import("../auth/auth.tokens.js");
-                        const checkpointToken = generateCheckpointToken(application.id, application.userId);
-                        const actionUrl = `${frontendUrl}/checkpoint/${application.id}?token=${checkpointToken}`;
-                        const prof = application.user.profile;
-                        const alreadyFilledFields = [
-                            { label: "Candidate Name", value: candidateName },
-                            { label: "Contact Email", value: candidateEmail },
-                            { label: "Phone Number", value: prof?.phone || "Pre-filled from Profile" },
-                            { label: "Target Location", value: prof?.city || application.job.location || "Bengaluru, Karnataka, India" },
-                            { label: "Tailored ATS Resume", value: application.resume?.title || "Tailored ATS Resume Attached (PDF)" },
-                            { label: "Synced Profiles", value: prof?.linkedin || prof?.github ? "LinkedIn & GitHub Attached" : "Profile Verified" },
-                        ];
-
-                        const remainingFields = req.metadata?.missingFields || [
-                            req.reason || "Additional employer screening questions or interactive verification checkpoint."
-                        ];
-
-                        await emailService.sendHumanInterventionAlert({
-                            to: candidateEmail,
-                            candidateName,
-                            jobTitle: application.job.title,
-                            companyName: application.job.company.name,
-                            actionUrl,
-                            jobOpeningUrl: application.job.url,
-                            reason: req.reason || "Employer ATS portal requested interactive CAPTCHA / 2FA / Custom Verification.",
-                            verificationType: req.metadata?.verificationType || "Interactive Security Checkpoint",
-                            jobLocation: application.job.location,
-                            applicationId: application.id,
-                            alreadyFilledFields,
-                            remainingFields,
-                        });
-
-                        await prisma.notification.create({
-                            data: {
-                                userId: application.userId,
-                                applicationId: application.id,
-                                type: "HUMAN_ACTION_REQUIRED",
-                                title: `Action Required: ${application.job.title} at ${application.job.company.name}`,
-                                message: `Human checkpoint needed: ${req.reason || "Interactive verification"}`,
-                            },
-                        });
-                    } catch (emailErr) {
-                        console.error("[StateMachine] Non-fatal human intervention email alert failure:", emailErr);
-                    }
-                }
+            if (!recent) {
+                await prisma.notification.create({
+                    data: {
+                        userId: application.userId,
+                        applicationId: application.id,
+                        type: "HUMAN_ACTION_REQUIRED",
+                        title: `Action Required: ${role}`,
+                        message: `Human checkpoint needed: ${reason}`,
+                    },
+                });
             }
+        } catch (err) {
+            console.error("[StateMachine] Intervention notification failed:", err);
         }
+    }
 
-        // 4. Idempotent submission confirmation email dispatch (Requirements 1, 2, 4)
-        if (req.newStatus === "SUBMITTED" || req.newStatus === "APPLIED") {
-            const alreadyNotified = await prisma.notification.findFirst({
-                where: {
-                    applicationId: application.id,
-                    type: "APPLICATION_SUBMITTED",
-                },
-            });
-
-            // Suppress duplicate emails on duplicate state transitions, retries, or progression from SUBMITTED to APPLIED
-            const shouldSendSubmissionAlert = !alreadyNotified && currentStatus !== "SUBMITTED" && currentStatus !== "APPLIED";
-
-            if (shouldSendSubmissionAlert) {
-                const candidateEmail = application.user.email || application.user.profile?.email;
-                const candidateName = application.user.profile?.firstName
-                    ? `${application.user.profile.firstName} ${application.user.profile.lastName || ""}`.trim()
-                    : "Candidate";
-
-                if (candidateEmail) {
-                    try {
-                        const confirmationCode =
-                            (req.metadata?.confirmationCode as string) ||
-                            (req.metadata?.confirmationId as string) ||
-                            updatedApp.confirmationCode ||
-                            application.confirmationCode ||
-                            null;
-
-                        await emailService.sendApplicationStatusAlert({
-                            to: candidateEmail,
-                            candidateName,
-                            jobTitle: application.job.title,
-                            companyName: application.job.company.name,
-                            status: "SUBMITTED",
-                            details: req.reason || `Official Employer Confirmation Reference: ${confirmationCode || "Verified via Automation Pipeline"}`,
-                            confirmationCode: confirmationCode || undefined,
-                            jobLocation: application.job.location,
-                            applicationId: application.id,
-                            resumeTitle: application.resume?.title || "Tailored ATS Resume (PDF)",
-                            appliedAt: updatedApp.appliedAt || new Date(),
-                        });
-
-                        // Persist notification record for audit trail and idempotency guarantee
-                        await prisma.notification.create({
-                            data: {
-                                userId: application.userId,
-                                applicationId: application.id,
-                                type: "APPLICATION_SUBMITTED",
-                                title: `Application Submitted: ${application.job.title} at ${application.job.company.name}`,
-                                message: `Your application has been verified and submitted to ${application.job.company.name}. Confirmation reference: ${confirmationCode || "Verified"}`,
-                            },
-                        });
-                    } catch (emailErr) {
-                        // REQUIREMENT 2: Non-fatal email error MUST NOT corrupt application state or trigger duplicate submissions
-                        console.error("[StateMachine] Non-fatal submission status alert notification failure:", emailErr);
-                    }
-                }
-            } else {
-                console.log(`[StateMachine] Idempotent notification suppressed for application ${application.id} (already notified or already submitted)`);
+    private static async notifyStatusChange(application: any, updatedApp: any, req: StateTransitionRequest) {
+        const submitted = req.newStatus === "SUBMITTED" || req.newStatus === "APPLIED";
+        try {
+            if (submitted) {
+                const alreadyNotified = await prisma.notification.findFirst({
+                    where: { applicationId: application.id, type: "APPLICATION_SUBMITTED" },
+                });
+                if (alreadyNotified) return;
             }
+            await sendApplicationStatusEmail(application.id, req.newStatus, req.reason);
+            if (submitted) {
+                await prisma.notification.create({
+                    data: {
+                        userId: application.userId,
+                        applicationId: application.id,
+                        type: "APPLICATION_SUBMITTED",
+                        title: `Application Submitted: ${application.job.title} at ${application.job.company.name}`,
+                        message: `Your application to ${application.job.company.name} was submitted. Confirmation reference: ${updatedApp.confirmationCode || "none provided by the employer"}`,
+                    },
+                });
+            }
+        } catch (err) {
+            console.error("[StateMachine] Status notification failed:", err);
         }
-
-        return { application: updatedApp, transition: transitionRecord };
     }
 
     /**

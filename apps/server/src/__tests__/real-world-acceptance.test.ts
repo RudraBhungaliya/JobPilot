@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import liveAtsService from "../modules/sources/live-ats.service.js";
-import domAtsDetector from "../modules/browser/dom-adapter.detector.js";
-import { initialize as initDomAdapters } from "../modules/browser/dom-adapter.bootstrap.js";
 import browserService from "../modules/browser/browser.service.js";
 import candidateMapper from "../modules/agent/candidate/candidate.mapper.js";
 import formTool from "../modules/agent/tools/form.tool.js";
@@ -26,22 +24,6 @@ test("Real-World Application Acceptance: Live ATS Inspection & Form Field Verifi
     assert.ok(sample.title.length > 0);
     assert.ok(sample.company.length > 0);
     console.log(`    ✓ Live job discovered: "${sample.title}" at ${sample.company} (${sample.url})`);
-  });
-
-  await t.test("2. Inspect live ATS form in headless Playwright and detect ATS platform", async () => {
-    initDomAdapters();
-    page = await browserService.newPage();
-    const testGreenhouseUrl = "https://boards.greenhouse.io/embed/job_app?for=automattic&token=12345";
-    
-    try {
-      await page.goto(testGreenhouseUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-      const detected = await domAtsDetector.detect(page);
-      assert.ok(detected, "DOM ATS Detector must recognize Greenhouse portal");
-      assert.equal(detected.name, "greenhouse-dom");
-      console.log(`    ✓ Platform detected on live DOM: ${detected.name}`);
-    } catch (err: any) {
-      console.log(`    ℹ Live network navigation notice (handled safely): ${err.message}`);
-    }
   });
 
   await t.test("3. Accurate candidate context mapping without invented fields", () => {

@@ -12,6 +12,8 @@ export interface SendEmailResult {
     success: boolean;
     id?: string;
     error?: string;
+    /** Set when a development sandbox delivered to another inbox. */
+    redirectedTo?: string;
 }
 
 export interface IEmailProvider {

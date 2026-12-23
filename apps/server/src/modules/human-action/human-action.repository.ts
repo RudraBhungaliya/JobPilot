@@ -54,6 +54,13 @@ class HumanActionRepository {
         });
     }
 
+    async dismissPending(applicationId: string) {
+        return prisma.humanAction.updateMany({
+            where: { applicationId, resolvedAt: null },
+            data: { resolvedAt: new Date() },
+        });
+    }
+
     async resolve(
         id: string,
         answers: HumanActionAnswers,
