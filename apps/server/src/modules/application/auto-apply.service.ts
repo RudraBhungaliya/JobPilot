@@ -38,6 +38,20 @@ export interface AutoApplyRequestInput {
     };
 }
 
+/**
+ * Whether the candidate explicitly approved sending this application. A request
+ * that was dismissed or resolved without an answer is not an approval.
+ */
+export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>): boolean {
+    return actions.some((action) => {
+        if (!action.resolvedAt || !Array.isArray(action.questions)) return false;
+        const asked = action.questions.some((question) => question?.type === "approval" || /^submission[_-]approval$/.test(question?.selector ?? ""));
+        const answers = (action.answers ?? {}) as Record<string, unknown>;
+        const answer = answers.submission_approval ?? answers["submission-approval"] ?? answers.pre_submission_approval;
+        return asked && /^(true|yes|approved?)$/i.test(String(answer ?? "").trim());
+    });
+}
+
 export class AutoApplyService {
     /**
      * Step 1: Validate User, Profile, Resume, and Job, then create & queue Application
@@ -477,15 +491,10 @@ export class AutoApplyService {
             const atsProvider = this.detectAtsProvider(jobUrl, jobOpening.atsProvider);
 
             // Pre-submission approval check when configured
-        const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
+            const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
             if (requireApproval) {
                 const existingActions = await humanActionService.getAllActions(queueJob.userId, fullApp.id).catch(() => []);
-                const alreadyApproved = existingActions.some((a) =>
-                    a.resolvedAt !== null &&
-                    Array.isArray(a.questions) &&
-                    (a.questions as any[]).some((q: any) => q.type === "approval" || q.selector === "submission_approval" || q.selector === "submission-approval") &&
-                    !["false", "no"].includes(String((a.answers as any)?.submission_approval ?? (a.answers as any)?.pre_submission_approval ?? "true").toLowerCase())
-                );
+                const alreadyApproved = isSubmissionApproved(existingActions);
 
                 if (!alreadyApproved) {
                     await humanActionService.createAction({
