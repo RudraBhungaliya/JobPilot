@@ -74,6 +74,10 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
   };
   (prisma.job as any).count = async ({ where }: any) => Array.from(mockJobs.values()).filter((j) => !where?.userId || j.userId === where.userId).length;
   (prisma.jobSearchLoop as any).findMany = async () => [];
+  /** URLs that no employer lists any more. */
+  const unlisted = new Set<string>();
+  (prisma.jobOpening as any).findMany = async ({ where }: any) =>
+    where.OR[0].url.in.filter((url: string) => !unlisted.has(url)).map((url: string) => ({ url, applyUrl: null }));
   (prisma.applicationQueue as any).count = async () => 0;
   (prisma.resume as any).count = async () => 0;
   (prisma.notification as any).count = async () => 0;
@@ -362,6 +366,16 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     assert.equal(mockApplications.has(`${userId}:job-1`), false, "A closed job is not added");
     assert.equal(mockApplications.get(`${userId}:job-2`).status, "SAVED", "The candidate can still apply on the employer's site");
     assert.equal(mockApplications.get(`${userId}:job-3`).status, "QUEUED");
+  });
+
+  await suite.test("4d. a loop ignores old jobs that no employer lists any more", async () => {
+    mockApplications.clear();
+    mockQueues.clear();
+    unlisted.add("https://techcorp.com/jobs/1");
+    await syncService.syncLoop("loop-150", userId);
+    unlisted.clear();
+    assert.equal(mockApplications.has(`${userId}:job-1`), false);
+    assert.equal(mockApplications.has(`${userId}:job-2`), true);
   });
 
   await suite.test("4c. a search does not bring back a removed application", async () => {
