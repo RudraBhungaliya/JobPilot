@@ -73,6 +73,8 @@ const EnvSchema = z.object({
   PROXY_URL: z.string().optional(),
 
   JSEARCH_API_KEY: z.string().optional(),
+  THEJOBSAPI_KEY: z.string().trim().optional(),
+  THEJOBSAPI_USER_ID: z.string().trim().optional(),
   GOOGLE_JOBS_API_KEY: z.string().optional(),
 
   LLM_PROVIDER: z

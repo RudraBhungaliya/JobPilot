@@ -441,10 +441,29 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 | `GET` | `/api/v1/jobs/live` | Searches the stored openings by `keyword` and `location`. Signed-in candidates see only jobs that fit their profile; `relevant=false` shows all | Optional |
 | `POST` | `/api/v1/applications/cleanup` | Archives applications whose job is closed or does not fit the profile | Yes |
 | `GET` | `/api/v1/jobs/sources` | Number of stored openings and the state of each source | Yes |
-| `GET` | `/api/v1/jobs/discover` | Discovers target roles based on keyword and location queries | No |
+| `GET` | `/api/v1/jobs/discover` | Discovers target roles based on keyword and location queries | Yes |
 | `GET` | `/api/v1/jobs` | Lists cached and ingested jobs | Yes |
 | `POST` | `/api/v1/jobs/ingest` | Manually ingests an opening from a direct URL | Yes |
 | `GET` | `/api/v1/jobs/:id` | Retrieves specific job listing details | Yes |
+
+#### Optional US discovery with The [Jobs API](https://thejobsapi.com/)
+
+Try the shared sample of 500 US jobs, refreshed at midnight UTC, with your
+usual JobPilot sign-in. No provider key is needed for this request.
+
+```http
+GET /api/v1/jobs/discover?source=thejobsapi-demo&keyword=engineer
+```
+
+For full US search, set `THEJOBSAPI_KEY` and the account owner's JobPilot
+user ID (`THEJOBSAPI_USER_ID`) on the server. Only that user's signed
+JobPilot bearer token can use `source=thejobsapi`. These searches count
+against the account allowance.
+
+Both modes search titles by `keyword`, accept a US city in `location`
+(e.g. `Austin, TX`) and support `remote=true`. Each search reads up to
+25 records across at most three requests. Results stay out of the public
+feed, scheduled crawls and application queue.
 
 ### 8.5. Resumes & AI Services (`/api/v1/resumes`, `/api/v1/ai`)
 

@@ -11,6 +11,8 @@ import jobMatchingService from "../matching/job-matching.service.js";
 import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, vacancyKey, type UnsuitableReason } from "../matching/job-suitability.js";
 import type { OpeningSummary } from "../sources/job-opening.repository.js";
 import liveAtsService, { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
+import { verifyAccessToken } from "../auth/auth.tokens.js";
+import { TheJobsApiSource } from "../sources/thejobsapi.source.js";
 import jsearchSource from "../sources/jsearch.source.js";
 import logger from "../../core/logger/logger.js";
 import crawlerService from "../crawler/crawler.service.js";
@@ -133,7 +135,28 @@ class JobController {
     async discover(req: Request, res: Response) {
         const keyword = typeof req.query.keyword === "string" ? req.query.keyword.slice(0, 200) : "";
         const location = typeof req.query.location === "string" ? req.query.location.slice(0, 100) : undefined;
-        const data = await liveAtsService.searchSources(undefined, { keyword, location, remote: req.query.remote === "true" ? true : undefined }, 200);
+        const input = { keyword, location, remote: req.query.remote === "true" ? true : undefined };
+        if (req.query.source === "thejobsapi-demo" || req.query.source === "thejobsapi") {
+            let key: string | null = null;
+            if (req.query.source === "thejobsapi") {
+                const env = getEnv();
+                // Development auth also accepts x-user-id. Only a signed token may spend credits.
+                const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+                let userId: string | undefined;
+                try {
+                    userId = token ? verifyAccessToken(token).userId : undefined;
+                } catch {
+                    return res.status(401).json({ success: false, message: "Invalid access token." });
+                }
+                if (!userId || userId !== env.THEJOBSAPI_USER_ID) {
+                    return res.status(403).json({ success: false, message: "Account search is not enabled for this user." });
+                }
+                key = env.THEJOBSAPI_KEY ?? "";
+            }
+            const data = await new TheJobsApiSource(key).search(input);
+            return res.set("Cache-Control", "private, no-store").status(200).json({ success: true, count: data.length, data });
+        }
+        const data = await liveAtsService.searchSources(undefined, input, 200);
         return res.status(200).json({ success: true, count: data.length, data });
     }
 
