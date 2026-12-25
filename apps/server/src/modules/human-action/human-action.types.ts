@@ -11,6 +11,9 @@ export interface HumanActionQuestion {
     options?: string[];
     /** Optional hint about what value is expected */
     hint?: string;
+    /** For an approval: what the application says, and which answers the approval is for. */
+    review?: Array<{ label: string; value: string }>;
+    fingerprint?: string;
 }
 
 export type HumanActionAnswers = Record<string, string>;

@@ -28,7 +28,7 @@ export interface MissingField {
 }
 
 /** Why the application stopped. Everything except "closed" waits for the candidate. */
-export type StopKind = "challenge" | "sign_in" | "missing_fields" | "unconfirmed" | "already_applied" | "closed" | "error";
+export type StopKind = "approval" | "challenge" | "sign_in" | "missing_fields" | "unconfirmed" | "already_applied" | "closed" | "error";
 
 export interface ApplicationProgress {
     url: string;
@@ -58,6 +58,10 @@ export interface CompleteApplicationOptions {
     submitWaitMs?: number;
     /** Fill the form but leave submitting to the candidate. */
     fillOnly?: boolean;
+    /** Whether the candidate approved sending these answers. Left out when no approval is needed. */
+    isApproved?: (answers: Record<string, string>) => boolean;
+    /** The page is the filled-in form that waited for the approval. */
+    awaitedApproval?: boolean;
 }
 
 export interface CompleteApplicationResult {
@@ -252,7 +256,11 @@ class FormTool {
             options.onProgress?.({ url: page.url(), step, answers: { ...answers }, submitAttempted });
 
         for (let step = 1; step <= maxSteps; step++) {
-            page = await this.openForm(page);
+            // Behind a filled-in form "Apply" sends the application, so it needs the approval.
+            if (options.isApproved && (results.size > 0 || options.awaitedApproval)) {
+                await this.settle(page);
+                await this.dismissInterstitials(page);
+            } else page = await this.openForm(page);
             let { root, fields } = await findFormRoot(page);
 
             const challenge = await this.detectHumanVerification(page);
@@ -310,7 +318,14 @@ class FormTool {
             const submit = await findButton(root, "submit");
             if (!next && !submit) return finish({ stop: "error", reason: "No submit button was found on the employer's form." });
 
+            const unapproved = () => options.isApproved && !options.isApproved({ ...answers })
+                ? finish({ stop: "approval", reason: "The application is filled in. Check your answers, then approve sending it." })
+                : null;
+
             if (!submit) {
+                // "Review and submit" may already send it.
+                const waiting = /submit/i.test(await next!.evaluate((button) => `${button.textContent} ${(button as HTMLInputElement).value ?? ""}`)) ? unapproved() : null;
+                if (waiting) return waiting;
                 const problem = await this.goToNextStep(page, next!, fields);
                 if (problem) return problem.length > 0 ? askFor(problem) : finish({ stop: "error", reason: "The employer's form did not move to the next step." });
                 continue;
@@ -318,6 +333,8 @@ class FormTool {
 
             const blocking = await this.detectHumanVerification(page);
             if (blocking.detected) return finish({ stop: "challenge", humanVerification: blocking, reason: blocking.message });
+            const waiting = unapproved();
+            if (waiting) return waiting;
 
             const before = await submissionVerificationTool.readText(page).catch(() => "");
             await progress(step, true);

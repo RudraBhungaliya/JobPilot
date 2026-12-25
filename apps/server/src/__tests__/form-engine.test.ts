@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium, type Browser, type Page } from "playwright";
 import { prisma } from "@jobpilot/database";
+import { fingerprintOf } from "../modules/application/application-questions.js";
 import formTool, { type ApplicationProgress, type CompleteApplicationOptions } from "../modules/agent/tools/form.tool.js";
 import formQuestionAIService from "../modules/ai/form-question-ai.service.js";
 import { formatForField, matchOption } from "../modules/browser/form/answer-matching.js";
@@ -158,6 +159,19 @@ test("Filling real forms in Chromium", async (t) => {
         assert.equal(result.stop, "challenge");
         assert.equal(result.humanVerification.type, "hCaptcha");
         assert.equal(await page.locator("[name=first]").inputValue(), "Asha");
+        assert.equal(forms.submissions.length, 0);
+    });
+
+    await t.test("filling in a form again gives the answers that were approved", async () => {
+        await answer([{ selector: "Available start date", label: "Available start date" }], { "Available start date": "2027-03-01" });
+        const seen: string[] = [];
+        let answers: Record<string, string> = {};
+        const isApproved = (given: Record<string, string>) => { answers = given; seen.push(fingerprintOf(given)); return false; };
+        assert.equal((await complete("/everything", { isApproved })).stop, "approval");
+        assert.equal((await complete("/everything", { isApproved, savedAnswers: answers })).stop, "approval");
+        await formTool.completeApplication(page, { userId, resumeId, applicationId, isApproved, savedAnswers: answers, awaitedApproval: true });
+        assert.equal(seen.length, 3);
+        assert.equal(new Set(seen).size, 1);
         assert.equal(forms.submissions.length, 0);
     });
 

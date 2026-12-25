@@ -16,7 +16,8 @@ import type { StopKind } from "../agent/tools/form.tool.js";
 import type { ATSExecutionResult } from "../ats/adapters/base.adapter.js";
 import logger from "../../core/logger/logger.js";
 import checkpoints from "./application-checkpoint.service.js";
-import { questionsFor } from "./application-questions.js";
+import type { HumanActionQuestion } from "../human-action/human-action.types.js";
+import { fingerprintOf, questionsFor } from "./application-questions.js";
 
 export interface AutoApplyRequestInput {
     jobId?: string;
@@ -42,15 +43,19 @@ export interface AutoApplyRequestInput {
 
 /** Employers on these systems accept applications only from a signed-in account. */
 const NEEDS_ACCOUNT = new Set(["workday"]);
+/** These employers run their own site and ask for an account as well. Others are noticed when they ask. */
+const NEEDS_ACCOUNT_URL = /^https?:\/\/((careers\.google\.com|www\.google\.com\/about\/careers|jobs\.apple\.com)(\/|$)|([\w-]+\.)*(amazon\.jobs|careers\.microsoft\.com)(\/|$))/i;
+
+export const needsAccount = (provider: string, url: string): boolean => NEEDS_ACCOUNT.has(provider) || NEEDS_ACCOUNT_URL.test(url);
 
 /**
- * Whether the candidate explicitly approved sending this application. A request
+ * Whether the candidate explicitly approved sending these answers. A request
  * that was dismissed or resolved without an answer is not an approval.
  */
-export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>): boolean {
+export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>, fingerprint: string): boolean {
     return actions.some((action) => {
         if (!action.resolvedAt || !Array.isArray(action.questions)) return false;
-        const asked = action.questions.some((question) => question?.type === "approval" || /^submission[_-]approval$/.test(question?.selector ?? ""));
+        const asked = action.questions.some((question) => question?.type === "approval" && question.fingerprint === fingerprint);
         const answers = (action.answers ?? {}) as Record<string, unknown>;
         const answer = answers.submission_approval ?? answers["submission-approval"] ?? answers.pre_submission_approval;
         return asked && /^(true|yes|approved?)$/i.test(String(answer ?? "").trim());
@@ -472,40 +477,18 @@ export class AutoApplyService {
             const atsProvider = this.detectAtsProvider(jobUrl, jobOpening.atsProvider);
 
             // Without an account nothing can be filled in, so that comes before the approval and the form.
-            if (NEEDS_ACCOUNT.has(atsProvider)) {
+            if (needsAccount(atsProvider, jobUrl)) {
                 const { applyService } = await import("../browser/apply.service.js");
                 if (!(await applyService.isSignedIn({ userId: queueJob.userId, applicationId: fullApp.id, jobUrl }))) {
                     return await this.pause(queueJobId, fullApp, "sign_in", `Sign in to ${companyName} first. JobPilot then fills in everything it knows about you.`);
                 }
             }
 
-            // Pre-submission approval check when configured
-            const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
-            if (requireApproval) {
-                const existingActions = await humanActionService.getAllActions(queueJob.userId, fullApp.id).catch(() => []);
-                const alreadyApproved = isSubmissionApproved(existingActions);
-
-                if (!alreadyApproved) {
-                    await humanActionService.createAction({
-                        userId: queueJob.userId,
-                        applicationId: fullApp.id,
-                        questions: [{
-                            selector: "submission_approval",
-                            label: `Final Submission Review & Sign-Off: Ready to submit application for ${jobOpening.title} at ${companyName}. Approve submission?`,
-                            type: "approval",
-                            required: true,
-                            hint: "Confirm approval in JobPilot dashboard to authorize the worker to finalize and submit this application.",
-                        }],
-                    });
-
-                    await applicationQueueService.markWaitingForUser(
-                        queueJobId,
-                        `User approval required before submitting to ${companyName} (${jobOpening.title})`,
-                        { verificationType: "SUBMISSION_APPROVAL" }
-                    );
-                    return false;
-                }
-            }
+            // The form is filled in first, and sent only once the candidate has approved these very answers.
+            const actions = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false"
+                ? await humanActionService.getAllActions(queueJob.userId, fullApp.id)
+                : null;
+            const isApproved = actions ? (answers: Record<string, string>) => isSubmissionApproved(actions, fingerprintOf(answers)) : undefined;
 
             // 5. STEP 1: TAILORING (Skip if already resumed/tailored)
             let tailoredResult: { confidence?: "HIGH" | "MEDIUM" | "LOW" } = { confidence: "HIGH" };
@@ -580,8 +563,9 @@ export class AutoApplyService {
                 },
             };
 
-            const apiResult = await applyAdapterRegistry.tryApiApply(adapterInput);
-            if (apiResult.success === true) {
+            // It sends at once and leaves nothing to check, so it is not used when the candidate has to approve.
+            const apiResult = isApproved ? null : await applyAdapterRegistry.tryApiApply(adapterInput);
+            if (apiResult?.success === true) {
                 console.log(`[AutoApplyService] ✅ Official API apply succeeded for #${fullApp.id}`);
                 await this.complete(queueJobId, fullApp, {
                     atsProvider,
@@ -607,6 +591,7 @@ export class AutoApplyService {
                 resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
                 coverLetter: fullApp.coverLetterText ?? undefined,
                 candidateProfile: candidateContext || profile,
+                isApproved,
             });
 
             if (result.success === true && result.status === "SUBMITTED") {
@@ -689,11 +674,22 @@ export class AutoApplyService {
     private async pause(queueJobId: string, application: any, kind: StopKind, reason: string, result?: ATSExecutionResult): Promise<false> {
         await checkpoints.pause(application.id, kind, reason, application.job.url)
             .catch((error) => logger.error("Checkpoint could not be saved", { applicationId: application.id, error: String(error).slice(0, 300) }));
-        await humanActionService.createAction({
-            userId: application.userId,
-            applicationId: application.id,
-            questions: questionsFor(kind, reason, result),
-        });
+        const questions = questionsFor(kind, reason, result);
+        if (kind === "approval") {
+            const answers = (await checkpoints.load(application.id))?.answers ?? {};
+            const earlier = (await humanActionService.getAllActions(application.userId, application.id))
+                .flatMap((action) => (Array.isArray(action.questions) ? (action.questions as unknown as HumanActionQuestion[]) : []))
+                .find((question) => question.type === "approval" && question.review)?.review ?? [];
+            for (const question of questions) {
+                question.fingerprint = fingerprintOf(answers);
+                // In the order of the form. A page that stayed open is read alone, so what was shown before comes first.
+                const review = new Map(earlier.map(({ label, value }) => [label, value]));
+                for (const { label, value } of question.review ?? []) review.set(label, value);
+                for (const [label, value] of Object.entries(answers)) review.set(label, value);
+                question.review = [...review].map(([label, value]) => ({ label, value }));
+            }
+        }
+        await humanActionService.createAction({ userId: application.userId, applicationId: application.id, questions });
         await applicationQueueService.markWaitingForUser(queueJobId, reason, {
             type: kind,
             verificationType: result?.verificationType,
