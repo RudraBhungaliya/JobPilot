@@ -75,7 +75,7 @@ class ApplicationService {
                     id: question.id || question.field || question.selector || `question-${index + 1}`,
                     label: question.label || question.field || question.selector || "",
                     field: question.field || question.selector || "",
-                    type: ["text", "textarea", "select", "boolean"].includes(question.type) ? question.type : "text",
+                    type: ["text", "textarea", "select", "boolean", "sign_in"].includes(question.type) ? question.type : "text",
                     aiProposedValue: typeof resolvedAnswer === "string" ? resolvedAnswer : undefined,
                     userEditedValue: typeof resolvedAnswer === "string" ? resolvedAnswer : undefined,
                     confidence: typeof question.confidence === "number" ? question.confidence : undefined,

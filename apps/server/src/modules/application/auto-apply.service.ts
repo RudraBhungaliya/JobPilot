@@ -40,6 +40,9 @@ export interface AutoApplyRequestInput {
     };
 }
 
+/** Employers on these systems accept applications only from a signed-in account. */
+const NEEDS_ACCOUNT = new Set(["workday"]);
+
 /**
  * Whether the candidate explicitly approved sending this application. A request
  * that was dismissed or resolved without an answer is not an approval.
@@ -467,6 +470,14 @@ export class AutoApplyService {
 
             // 4. Determine ATS Provider
             const atsProvider = this.detectAtsProvider(jobUrl, jobOpening.atsProvider);
+
+            // Without an account nothing can be filled in, so that comes before the approval and the form.
+            if (NEEDS_ACCOUNT.has(atsProvider)) {
+                const { applyService } = await import("../browser/apply.service.js");
+                if (!(await applyService.isSignedIn({ userId: queueJob.userId, applicationId: fullApp.id, jobUrl }))) {
+                    return await this.pause(queueJobId, fullApp, "sign_in", `Sign in to ${companyName} first. JobPilot then fills in everything it knows about you.`);
+                }
+            }
 
             // Pre-submission approval check when configured
             const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";

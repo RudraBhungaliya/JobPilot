@@ -28,16 +28,23 @@ class BrowserSessionService {
         return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8");
     }
 
-    async save(userId: string, jobUrl: string, context: BrowserContext): Promise<void> {
+    /** `signedIn` is left out when the run did not show whether there is an account. */
+    async save(userId: string, jobUrl: string, context: BrowserContext, signedIn?: boolean): Promise<void> {
         const state = await context.storageState({ indexedDB: true });
         if (state.cookies.length === 0 && state.origins.length === 0) return;
         const host = new URL(jobUrl).hostname;
         const data = {
             state: this.encrypt(JSON.stringify(state), `${userId}:${host}`),
             expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000),
+            ...(signedIn === undefined ? {} : { signedInAt: signedIn ? new Date() : null }),
         };
         await prisma.browserSession.upsert({ where: { userId_host: { userId, host } }, create: { userId, host, ...data }, update: data });
         await prisma.browserSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    }
+
+    async isSignedIn(userId: string, jobUrl: string): Promise<boolean> {
+        const saved = await prisma.browserSession.findUnique({ where: { userId_host: { userId, host: new URL(jobUrl).hostname } } });
+        return Boolean(saved?.signedInAt && saved.expiresAt > new Date());
     }
 
     async load(userId: string, jobUrl: string): Promise<StorageState | null> {

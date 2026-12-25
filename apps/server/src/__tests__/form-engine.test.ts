@@ -167,6 +167,12 @@ test("Filling real forms in Chromium", async (t) => {
         assert.equal(await page.locator("[name=pw]").inputValue(), "");
     });
 
+    await t.test("goes past a sign-in link in the header to the sign-in page itself", async () => {
+        const result = await complete("/portal");
+        assert.equal(result.stop, "sign_in");
+        assert.equal(new URL(page.url()).pathname, "/login");
+    });
+
     await t.test("recognises a closed job", async () => assert.equal((await complete("/closed")).stop, "closed"));
 
     await t.test("enters the one-time code that the candidate gave", async () => {

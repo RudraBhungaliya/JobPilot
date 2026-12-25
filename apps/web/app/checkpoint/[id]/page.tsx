@@ -37,7 +37,7 @@ const SECONDARY = "inline-flex items-center justify-center gap-2 rounded-full bo
 const HEADINGS: Record<string, string> = {
   missing_fields: "The employer needs a few answers",
   challenge: "The employer wants to check that it is you",
-  sign_in: "Sign in to the employer's site",
+  sign_in: "Step 1: sign in to the employer's site",
   unconfirmed: "Did your application arrive?",
   error: "The application stopped",
 };
@@ -226,7 +226,7 @@ export default function CheckpointPage() {
                   </button>
                 )}
                 <button type="submit" disabled={busy || incomplete} className={PRIMARY}>
-                  {busy && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />} {isApproval ? "Approve and send" : "Continue application"}
+                  {busy && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />} {isApproval ? "Approve and send" : checkpoint?.kind === "sign_in" ? "I have signed in" : "Continue application"}
                 </button>
               </div>
             )}

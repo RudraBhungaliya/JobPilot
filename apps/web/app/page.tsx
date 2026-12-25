@@ -39,7 +39,7 @@ import { formatPeriod, graduationDate, historyEntry } from "../lib/history-entry
 import { EmailUpdates } from "../components/email-updates";
 import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
 import { Mascot } from "../components/mascot";
-import { TRACKER_LABELS, isInQueue, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
+import { TRACKER_LABELS, isInQueue, needsCandidate, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
 
 export interface JobOpening {
   id: string;
@@ -506,8 +506,6 @@ export default function Home() {
         const json = await res.json();
         const items = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : []);
         const mapped: ApplicationTrackerItem[] = items.map((item: any) => {
-          const mappedStatus = toTrackerStatus(item.status);
-
           const rawQuestions = item.questions || item.humanActions?.[0]?.questions || [];
           const mappedQuestions = Array.isArray(rawQuestions)
             ? rawQuestions.map((q: any) => ({
@@ -518,6 +516,7 @@ export default function Home() {
                 required: q.required !== false,
               }))
             : [];
+          const mappedStatus = toTrackerStatus(item.status, mappedQuestions);
 
           return {
             id: item.id,
@@ -823,7 +822,7 @@ export default function Home() {
                   )
                 );
                 fetchPipelineStats();
-                if (mappedStatus === "SUBMITTED" || mappedStatus === "FAILED" || mappedStatus === "NEEDS_INTERVENTION") {
+                if (mappedStatus === "SUBMITTED" || mappedStatus === "FAILED" || needsCandidate(mappedStatus)) {
                   fetchBackendApplications();
                   fetchNotifications();
                 }
@@ -843,7 +842,7 @@ export default function Home() {
                     app.id === applicationId
                       ? {
                           ...app,
-                          status: "NEEDS_INTERVENTION",
+                          status: toTrackerStatus("WAITING_FOR_USER", effectiveQuestions),
                           step: effectiveReason,
                           reason: effectiveReason,
                         }
@@ -1315,9 +1314,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <ShieldAlert className={`w-4 h-4 ${currentTab === "interventions" || currentTab === "reviews" ? "text-[#FF9500]" : "text-[#FF9500]/80"}`} />
                 <span>Interventions</span>
               </div>
-              {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 0 && (
+              {applications.filter((a) => needsCandidate(a.status)).length > 0 && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 font-bold animate-pulse">
-                  {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Action{applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 1 ? "s" : ""}
+                  {applications.filter((a) => needsCandidate(a.status)).length} Action{applications.filter((a) => needsCandidate(a.status)).length > 1 ? "s" : ""}
                 </span>
               )}
             </button>
@@ -1602,7 +1601,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           {currentTab === "dashboard" && (
             <div className="space-y-6">
               {/* INTERVENTIONS REQUIRED BANNER */}
-              {applications.some((a) => a.status === "NEEDS_INTERVENTION") && (
+              {applications.some((a) => needsCandidate(a.status)) && (
                 <div className="rounded-2xl border border-[#FF9500]/30 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-full bg-[#FF9500]/10 text-[#C97700] border border-[#FF9500]/25 flex items-center justify-center shrink-0">
@@ -1612,7 +1611,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold text-[#1D1D1F]">Action Required: Applications Paused at Checkpoints</span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse">
-                          {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Pending
+                          {applications.filter((a) => needsCandidate(a.status)).length} Pending
                         </span>
                       </div>
                       <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
@@ -2206,6 +2205,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     { id: "IN_QUEUE", label: `In Queue (${queueSize})` },
                     { id: "QUEUED", label: `Queued (${countOf("QUEUED")})` },
                     { id: "RUNNING", label: `Form Filling (${countOf("RUNNING")})` },
+                    { id: "NEEDS_SIGN_IN", label: `Sign In First (${countOf("NEEDS_SIGN_IN")})` },
                     { id: "NEEDS_INTERVENTION", label: `Needs Review (${countOf("NEEDS_INTERVENTION")})` },
                     { id: "SUBMITTED", label: `Submitted (${countOf("SUBMITTED")})` },
                     { id: "SAVED", label: `Saved (${countOf("SAVED")})` },
@@ -2260,7 +2260,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                             <span className={`text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full ${
                               app.status === "SUBMITTED"
                                 ? "bg-[#34C759]/10 text-[#248A3D] border border-[#34C759]/25"
-                                : app.status === "NEEDS_INTERVENTION"
+                                : needsCandidate(app.status)
                                 ? "bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse"
                                 : app.status === "RUNNING"
                                 ? "bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20"
@@ -2290,13 +2290,13 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                         </div>
 
                         <div className="flex items-center gap-2">
-                          {app.status === "NEEDS_INTERVENTION" && (
+                          {needsCandidate(app.status) && (
                             <button
                               onClick={() => router.push(`/checkpoint/${app.id}`)}
                               className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-4 py-2 rounded-full text-xs transition cursor-pointer flex items-center gap-1.5 shadow-none"
                             >
                               <ShieldAlert className="w-3.5 h-3.5" />
-                              <span>Verify & Resume</span>
+                              <span>{app.status === "NEEDS_SIGN_IN" ? "Sign In" : "Verify & Resume"}</span>
                             </button>
                           )}
 
@@ -3368,7 +3368,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
           loadingJobs,
           queued: countOf("QUEUED") + countOf("RUNNING"),
           saved: countOf("SAVED"),
-          needsReview: countOf("NEEDS_INTERVENTION"),
+          needsReview: countOf("NEEDS_INTERVENTION") + countOf("NEEDS_SIGN_IN"),
           removed: countOf("ARCHIVED"),
           queuedToday: pipelineStats?.appliedTodayCount ?? 0,
           maxDailyQueue: pipelineStats?.maxDailyQueue ?? 10,
