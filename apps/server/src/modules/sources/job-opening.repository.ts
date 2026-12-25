@@ -7,6 +7,20 @@ import { parseQuery } from "./opening-query.js";
 export const OPENING_MAX_AGE_DAYS = 7;
 const UPSERT_CHUNK = 100;
 
+export type EmployerCategory = "TIER_1_MNC" | "TIER_2_UNICORN" | "REMOTE";
+const LARGE_SOURCES = ["google", "microsoft", "amazon", "apple", "workday", "oracle", "eightfold", "smartrecruiters"];
+const LARGE_COMPANIES = "stripe|figma|databricks|airbnb|coinbase|cloudflare|mongodb|snowflake|openai|anthropic|datadog|reddit|dropbox|pinterest|twilio|okta|elastic|gitlab";
+const LARGE_COMPANY = new RegExp(`^(${LARGE_COMPANIES})\\b`, "i");
+
+export function employerCategory(job: { source: string; company: string; isRemote: boolean }): EmployerCategory {
+    if (LARGE_SOURCES.includes(job.source) || LARGE_COMPANY.test(job.company)) return "TIER_1_MNC";
+    return job.isRemote ? "REMOTE" : "TIER_2_UNICORN";
+}
+
+/** A posting without a working address cannot be applied to, so it is never shown as open. */
+const APPLY_URL = Prisma.sql`COALESCE(NULLIF("applyUrl", ''), "url")`;
+const VALID_URL = "^https://[^/[:space:]]+[.][^/[:space:]]+";
+
 export interface OpeningSearch {
     keyword?: string;
     location?: string;
@@ -15,7 +29,9 @@ export interface OpeningSearch {
     sources?: string[];
     /** Limit to openings a candidate in India can take. */
     indiaOnly?: boolean;
+    category?: EmployerCategory;
     limit?: number;
+    offset?: number;
     /** Checked before descriptions are loaded, so the limit counts only accepted openings. */
     accept?: (opening: OpeningSummary) => boolean;
 }
@@ -91,6 +107,13 @@ class JobOpeningRepository {
         });
     }
 
+    /** Fills in missing apply addresses, and closes openings whose address cannot work. */
+    async closeWithoutUrl(now: Date, boardKeys?: string[]): Promise<number> {
+        const scope = boardKeys ? Prisma.sql`AND "boardKey" = ANY(${boardKeys})` : Prisma.empty;
+        await prisma.$executeRaw`UPDATE "JobOpening" SET "applyUrl" = "url" WHERE "closedAt" IS NULL AND COALESCE("applyUrl", '') = '' AND "url" ~* ${VALID_URL} ${scope}`;
+        return prisma.$executeRaw`UPDATE "JobOpening" SET "closedAt" = ${now} WHERE "closedAt" IS NULL AND ${APPLY_URL} !~* ${VALID_URL} ${scope}`;
+    }
+
     async closeMissing(boardKey: string, seenAt: Date): Promise<number> {
         const { count } = await prisma.jobOpening.updateMany({
             where: { boardKey, closedAt: null, lastSeenAt: { lt: seenAt } },
@@ -105,18 +128,24 @@ class JobOpeningRepository {
     }
 
     async countOpen(sources?: string[]): Promise<number> {
-        return prisma.jobOpening.count({ where: { closedAt: null, ...(sources ? { source: { in: sources } } : {}) } });
+        return this.count({ sources });
     }
 
     async findByUrl(url: string) {
         return prisma.jobOpening.findFirst({ where: { OR: [{ url }, { applyUrl: url }] }, orderBy: { lastSeenAt: "desc" } });
     }
 
-    async search(input: OpeningSearch): Promise<StoredOpening[]> {
+    /** Rules that decide which openings a search returns. */
+    private conditions(input: OpeningSearch) {
         const oldest = new Date(Date.now() - OPENING_MAX_AGE_DAYS * 86_400_000);
-        const where: Prisma.Sql[] = [Prisma.sql`"closedAt" IS NULL AND "lastSeenAt" > ${oldest}`];
+        const where: Prisma.Sql[] = [Prisma.sql`"closedAt" IS NULL AND "lastSeenAt" > ${oldest} AND ${APPLY_URL} ~* ${VALID_URL}`];
         if (input.sources) where.push(Prisma.sql`"source" = ANY(${input.sources})`);
         if (input.indiaOnly) where.push(Prisma.sql`"indiaCompatible"`);
+
+        const large = Prisma.sql`("source" = ANY(${LARGE_SOURCES}) OR "company" ~* ${`^(${LARGE_COMPANIES})\\M`})`;
+        if (input.category === "REMOTE") where.push(Prisma.sql`"isRemote"`);
+        if (input.category === "TIER_1_MNC") where.push(large);
+        if (input.category === "TIER_2_UNICORN") where.push(Prisma.sql`NOT ${large} AND NOT "isRemote"`);
 
         const requested = (input.location ?? "").trim().toLowerCase();
         let remote = input.remote;
@@ -144,6 +173,17 @@ class JobOpeningRepository {
                 ? Prisma.sql`${TITLE_VECTOR} @@ ${group.query}`
                 : Prisma.sql`(${TITLE_VECTOR} @@ ${group.query} OR ${DESCRIPTION_VECTOR} @@ ${group.query})`);
         }
+        return { where: Prisma.join(where, " AND "), groups };
+    }
+
+    /** How many openings match, no matter how many a page holds. */
+    async count(input: OpeningSearch): Promise<number> {
+        const [row] = await prisma.$queryRaw<Array<{ total: bigint }>>`SELECT count(*) AS "total" FROM "JobOpening" WHERE ${this.conditions(input).where}`;
+        return Number(row!.total);
+    }
+
+    async search(input: OpeningSearch): Promise<StoredOpening[]> {
+        const { where, groups } = this.conditions(input);
         const loose = groups.filter((group) => !group.titleOnly);
         const order = [
             ...(loose.length > 0
@@ -153,13 +193,13 @@ class JobOpeningRepository {
             Prisma.sql`"isIndia" DESC, "companyRank", "publishedAt" DESC NULLS LAST, "id"`,
         ];
 
-        const limit = Math.min(Math.max(input.limit ?? 200, 1), input.accept ? 1_500 : 500);
+        const limit = Math.min(Math.max(input.limit ?? 200, 1), input.accept ? 5_000 : 500);
         const ranked = Prisma.sql`
             FROM "JobOpening"
             JOIN (
                 SELECT "id" AS "rankedId", row_number() OVER (PARTITION BY "company", "isIndia" ORDER BY "publishedAt" DESC NULLS LAST, "id") AS "companyRank"
                 FROM "JobOpening"
-                WHERE ${Prisma.join(where, " AND ")}
+                WHERE ${where}
             ) AS "ranked" ON "rankedId" = "id"
             ORDER BY ${Prisma.join(order, ", ")}`;
 
@@ -174,7 +214,7 @@ class JobOpeningRepository {
         return prisma.$queryRaw<StoredOpening[]>`
             SELECT "id", "source", "externalId", "title", "company", "department", "employmentType", "url", "applyUrl", "location", "allLocations",
                 "workMode", "isRemote", "isIndia", "description", "skills", "salaryText", "publishedAt", "lastSeenAt" ${ranked}
-            LIMIT ${limit}`;
+            LIMIT ${limit} OFFSET ${Math.max(input.offset ?? 0, 0)}`;
     }
 }
 

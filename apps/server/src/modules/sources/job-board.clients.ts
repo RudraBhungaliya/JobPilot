@@ -1,5 +1,5 @@
 import type { JobBoardDefinition } from "./job-boards.constants.js";
-import { KNOWN_TECH_SKILLS } from "../agent/evaluation/matching.service.js";
+import { detectJobSkills } from "../agent/evaluation/matching.service.js";
 import { classifyLocation } from "./opening-location.js";
 
 const USER_AGENT = "JobPilot/1.0 (job search)";
@@ -122,7 +122,6 @@ function normalize(board: JobBoardDefinition, raw: RawOpening): CollectedOpening
     const allLocations = locations.join(" | ");
     const place = classifyLocation(allLocations, raw.remote);
     const description = (raw.description ?? "").slice(0, MAX_DESCRIPTION);
-    const searchable = `${title} ${description}`;
 
     return {
         source: board.provider,
@@ -133,13 +132,14 @@ function normalize(board: JobBoardDefinition, raw: RawOpening): CollectedOpening
         department: raw.department?.trim() || null,
         employmentType: raw.employmentType?.trim() || null,
         url,
-        applyUrl: httpsUrl(raw.applyUrl),
+        // Many boards have one page for reading and applying.
+        applyUrl: httpsUrl(raw.applyUrl) ?? url,
         location: locations[0] ?? (place.isRemote ? "Remote" : "Location not stated"),
         allLocations,
         workMode: normalizeWorkMode(raw.workMode ?? (/hybrid/i.test(allLocations) ? "hybrid" : null), place.isRemote),
         ...place,
         description,
-        skills: KNOWN_TECH_SKILLS.filter((skill) => skill.pattern.test(searchable)).map((skill) => skill.name).slice(0, 20),
+        skills: detectJobSkills(title, description),
         salaryText: raw.salaryText?.trim() || null,
         publishedAt: isoDate(raw.publishedAt),
     };

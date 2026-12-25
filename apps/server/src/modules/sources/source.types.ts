@@ -1,3 +1,5 @@
+import type { EmployerCategory } from "./job-opening.repository.js";
+
 export interface SourceSearchInput {
     keyword: string;
     location?: string;
@@ -6,6 +8,9 @@ export interface SourceSearchInput {
     companyTier?: 'MNC' | 'SEMI_MNC' | 'STARTUP' | 'ALL';
     /** Only openings a candidate in India can take. */
     indiaOnly?: boolean;
+    category?: EmployerCategory;
+    /** Openings to skip, for the next page. */
+    offset?: number;
 }
 
 export interface SourceJob {
@@ -22,6 +27,7 @@ export interface SourceJob {
     department?: string;
     employmentType?: string;
     workMode?: string;
+    isRemote?: boolean;
     /** Only present when the employer published it. */
     salaryText?: string;
     skills?: string[];

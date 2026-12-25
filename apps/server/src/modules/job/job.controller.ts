@@ -8,14 +8,16 @@ import {
 import { getEnv } from "../../config/env.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
-import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, vacancyKey, type UnsuitableReason } from "../matching/job-suitability.js";
-import type { OpeningSummary } from "../sources/job-opening.repository.js";
+import { MIN_LISTED_SCORE, buildCandidateFit, diversify, findUnsuitable, isTechnicalRole, vacancyKey, type UnsuitableReason } from "../matching/job-suitability.js";
+import { employerCategory, type EmployerCategory, type OpeningSummary } from "../sources/job-opening.repository.js";
 import liveAtsService, { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import jsearchSource from "../sources/jsearch.source.js";
 import logger from "../../core/logger/logger.js";
 import crawlerService from "../crawler/crawler.service.js";
 import { crawlSchema } from "../crawler/crawler.validators.js";
 import { prisma } from "@jobpilot/database";
+
+const CATEGORIES: EmployerCategory[] = ["TIER_1_MNC", "TIER_2_UNICORN", "REMOTE"];
 
 class JobController {
     /**
@@ -24,7 +26,8 @@ class JobController {
      *
      * A signed-in candidate sees only jobs that fit their profile. Searching for
      * a role or a place overrides that part of the profile, and relevant=false
-     * shows everything.
+     * shows everything. `total` counts every match, and `page` and `limit` choose
+     * which of them are returned.
      */
     async liveJobs(req: Request, res: Response) {
         const text = (name: string) => (typeof req.query[name] === "string" ? (req.query[name] as string).trim() : "");
@@ -37,6 +40,11 @@ class JobController {
             remote: req.query.remoteOnly === "true" ? true : undefined,
             indiaOnly: !requested,
         };
+        const category = CATEGORIES.find((name) => name === text("category"));
+        const whole = (name: string, fallback: number, most: number) => Math.min(Math.max(Math.trunc(Number(text(name))) || fallback, 1), most);
+        const page = whole("page", 1, 10_000);
+        const pageSize = whole("limit", 40, 200);
+        const offset = (page - 1) * pageSize;
 
         try {
             let candidate: CandidateContext | null = null;
@@ -49,21 +57,30 @@ class JobController {
                 }
             }
 
-            const filtered = candidate !== null && req.query.relevant !== "false";
+            const relevant = req.query.relevant !== "false";
+            const filtered = candidate !== null && relevant;
             const fit = candidate ? buildCandidateFit(candidate) : null;
             const ignore: UnsuitableReason[] = [...(keyword ? ["role", "skills"] as const : []), ...(requested ? ["location"] as const : [])];
             let hiddenCount = 0;
+            let technicalCount = 0;
             const accept = filtered && fit
                 ? (opening: OpeningSummary) => {
                     const suitable = findUnsuitable(fit, opening, ignore) === null;
                     if (!suitable) hiddenCount++;
                     return suitable;
                 }
-                : undefined;
+                // Nobody's profile to compare with: only technical jobs, unless everything is asked for.
+                : relevant && !keyword ? (opening: OpeningSummary) => isTechnicalRole(opening.title) && ++technicalCount > 0 : undefined;
+            // Without a profile there is no score to sort by, so only the requested page is read.
+            const needed = !accept ? pageSize : filtered || category ? 5_000 : offset + pageSize;
 
-            const [stored, external] = await Promise.all([
-                liveAtsService.searchSources(EMPLOYER_SOURCES, input, filtered ? 1_500 : 200, accept),
-                keyword && !filtered ? jsearchSource.search(input) : Promise.resolve([]),
+            // Jobs that need checking are read together, so the total and every page come from the same list.
+            const countStored = (name?: EmployerCategory) => (accept ? 0 : liveAtsService.countSources(EMPLOYER_SOURCES, { ...input, category: name }));
+            const [stored, everyMatch, large, medium, inCategory, external, totalOpen] = await Promise.all([
+                liveAtsService.searchSources(EMPLOYER_SOURCES, accept ? input : { ...input, category, offset }, needed, accept),
+                countStored(), countStored("TIER_1_MNC"), countStored("TIER_2_UNICORN"), category === "REMOTE" ? countStored(category) : 0,
+                keyword && !filtered && page === 1 && !category ? jsearchSource.search(input) : Promise.resolve([]),
+                liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
             ]);
             const jobs = [...new Map([...external, ...stored].map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
 
@@ -81,10 +98,21 @@ class JobController {
                         return seen.has(key) ? false : seen.add(key);
                     });
                 hiddenCount += jobs.length - ranked.length;
+                ranked = diversify(ranked, ({ match }) => match!.matchScore, ({ job }) => job.company);
+            }
+            const categoryOf = (job: (typeof jobs)[number]) => employerCategory({ source: job.source, company: job.company, isRemote: job.isRemote ?? false });
+            let categories = { TIER_1_MNC: large, TIER_2_UNICORN: medium, REMOTE: everyMatch - large - medium };
+            let total = (category === "TIER_1_MNC" ? large : category === "TIER_2_UNICORN" ? medium : category ? inCategory : everyMatch) + jobs.length - stored.length;
+            if (accept) {
+                const inTier = (name: EmployerCategory) => ranked.filter(({ job }) => categoryOf(job) === name).length;
+                categories = { TIER_1_MNC: inTier("TIER_1_MNC"), TIER_2_UNICORN: inTier("TIER_2_UNICORN"), REMOTE: inTier("REMOTE") };
+                // Remote jobs of large employers belong to both filters.
+                if (category) ranked = ranked.filter(({ job }) => (category === "REMOTE" ? job.isRemote : categoryOf(job) === category));
+                total = filtered || category ? ranked.length : technicalCount;
             }
 
             const minimum = getEnv().MIN_QUEUE_MATCH_SCORE;
-            const data = ranked.slice(0, 200).map(({ job, match }) => ({
+            const data = (accept ? ranked.slice(offset, offset + pageSize) : ranked).map(({ job, match }) => ({
                 id: job.externalId,
                 title: job.title,
                 company: job.company,
@@ -97,6 +125,8 @@ class JobController {
                 department: job.department ?? null,
                 employmentType: job.employmentType ?? null,
                 workMode: job.workMode ?? null,
+                isRemote: job.isRemote ?? /remote/i.test(job.workMode ?? job.location ?? ""),
+                category: categoryOf(job),
                 salaryRange: job.salaryText ?? null,
                 publishedAt: job.publishedAt ?? null,
                 tags: job.skills ?? [],
@@ -110,18 +140,18 @@ class JobController {
                 evaluationReason: match ? undefined : reason,
             }));
 
-            return res.status(200).json({ success: true, count: data.length, filtered, hiddenCount, data });
+            return res.status(200).json({ success: true, count: data.length, total, totalOpen, categories, page, pageSize, hasMore: offset + data.length < total, filtered, hiddenCount, data });
         } catch (error) {
             logger.error("Job search failed", { error: error instanceof Error ? error.message : String(error) });
-            return res.status(503).json({ success: false, count: 0, data: [], message: "Job search is temporarily unavailable. Please try again." });
+            return res.status(503).json({ success: false, count: 0, total: 0, data: [], message: "Job search is temporarily unavailable. Please try again." });
         }
     }
 
     /** How many openings are stored and how fresh each source is. */
     async sourceStatus(_req: Request, res: Response) {
         const [open, india, boards] = await Promise.all([
-            prisma.jobOpening.count({ where: { closedAt: null } }),
-            prisma.jobOpening.count({ where: { closedAt: null, indiaCompatible: true } }),
+            liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
+            liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "", indiaOnly: true }),
             prisma.jobBoard.findMany({
                 orderBy: { company: "asc" },
                 select: { key: true, source: true, company: true, openingCount: true, lastSyncedAt: true, failures: true },
