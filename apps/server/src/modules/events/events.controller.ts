@@ -7,7 +7,8 @@ import eventEmitter from "../../core/events/event.emitter.js";
 class EventsController {
     stream(req: Request, res: Response) {
         res.setHeader("Content-Type", "text/event-stream");
-        res.setHeader("Cache-Control", "no-cache");
+        // Compression would hold events back until its buffer is full. "no-transform" turns it off.
+        res.setHeader("Cache-Control", "no-cache, no-transform");
         res.setHeader("Connection", "keep-alive");
         res.setHeader("X-Accel-Buffering", "no");
         res.flushHeaders();
