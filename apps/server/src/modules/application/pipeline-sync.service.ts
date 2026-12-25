@@ -1,11 +1,13 @@
 import { prisma } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
-import jobGate, { JobNotEligibleError, type GateCode } from "../matching/job-gate.service.js";
+import jobGate, { JobNotEligibleError, SENT_STATUSES, type GateCode } from "../matching/job-gate.service.js";
 import { MIN_LISTED_SCORE } from "../matching/job-suitability.js";
 import { getEnv } from "../../config/env.js";
 import jobMatchingService from "../matching/job-matching.service.js";
+import { findUploadedResume, isUploadedResume } from "../resume/uploaded-resume.js";
 import eventEmitter from "../../core/events/event.emitter.js";
+import type { ApplicationStatus } from "@jobpilot/database";
 import logger from "../../core/logger/logger.js";
 import type { JobScorecard, LoopCriteriaInput } from "../agent/evaluation/evaluation.types.js";
 
@@ -16,6 +18,8 @@ export interface SyncJobInput {
   resumeId?: string | null;
   autoApply?: boolean;
   priority?: number;
+  /** The score that the loop asks for before a job may be queued. */
+  minimumScore?: number;
 }
 
 export interface SyncJobResult {
@@ -37,6 +41,14 @@ export interface SkippedJob {
 
 /** Refused for the queue, but still a real job that suits the candidate. */
 const KEEP_WHEN_REFUSED = new Set<GateCode>(["UNTRUSTED_SOURCE", "LOW_MATCH", "DAILY_LIMIT", "NOT_VERIFIED"]);
+
+/** The application is on its way, waits for the candidate or was sent. It must not enter the queue again. */
+const NOT_QUEUEABLE = new Set<ApplicationStatus>([
+  ...SENT_STATUSES, "PENDING", "QUEUED", "RUNNING", "TAILORING", "REVIEW_REQUIRED", "WAITING_FOR_USER", "RESUMED",
+  "READY_TO_SUBMIT", "SUBMITTING", "VERIFICATION_PENDING", "RETRYING",
+]);
+/** Everything else was removed, withdrawn or has failed, and only the candidate can bring it back. */
+const QUEUEABLE_BY_LOOP = new Set<ApplicationStatus>(["DISCOVERED", "MATCHED", "SAVED"]);
 
 /** One run should not spend the whole day on a single employer. */
 const MAX_PER_COMPANY = 2;
@@ -79,8 +91,8 @@ export class PipelineSyncService {
     }
 
     // Asked before anything is created, so a refused job leaves nothing in the pipeline
-    const assertEligible = async () => {
-      const gate = await jobGate.evaluate(userId, { ...job, company: job.company.name });
+    const assertEligible = async (applicationId?: string) => {
+      const gate = await jobGate.evaluate(userId, { ...job, company: job.company.name }, { applicationId, minimumScore: input.minimumScore });
       if (!gate.eligible) throw new JobNotEligibleError(gate.message, gate.code);
     };
 
@@ -95,16 +107,8 @@ export class PipelineSyncService {
     });
 
     if (existingApp) {
-      // If already queued, running, or applied: do not duplicate
-      if (
-        existingApp.status === "QUEUED" ||
-        existingApp.status === "RUNNING" ||
-        existingApp.status === "SUBMITTING" ||
-        existingApp.status === "SUBMITTED" ||
-        existingApp.status === "APPLIED" ||
-        // A search must not bring back what was removed; the candidate still can.
-        (existingApp.status === "ARCHIVED" && input.loopId)
-      ) {
+      // A search must not bring back what was removed; the candidate still can.
+      if (NOT_QUEUEABLE.has(existingApp.status) || (input.loopId && !QUEUEABLE_BY_LOOP.has(existingApp.status))) {
         return {
           applicationId: existingApp.id,
           jobId,
@@ -116,7 +120,7 @@ export class PipelineSyncService {
       }
 
       if (input.autoApply) {
-        await assertEligible();
+        await assertEligible(existingApp.id);
         if (existingApp.status === "DISCOVERED" || existingApp.status === "MATCHED") {
           await ApplicationStateMachine.transition({
             applicationId: existingApp.id,
@@ -130,14 +134,15 @@ export class PipelineSyncService {
           applicationId: existingApp.id,
           userId,
           priority: input.priority ?? 0,
+          minimumScore: input.minimumScore,
         });
 
         return {
           applicationId: existingApp.id,
           jobId,
-          status: "QUEUED",
+          status: queueRecord ? "QUEUED" : "SAVED",
           created: false,
-          queued: true,
+          queued: Boolean(queueRecord),
           queueId: queueRecord?.id,
           matchScore: existingApp.matchScore ?? 75,
         };
@@ -182,11 +187,7 @@ export class PipelineSyncService {
 
     let effectiveResumeId = input.resumeId;
     if (!effectiveResumeId) {
-      const defaultResume = await prisma.resume.findFirst({
-        where: { userId },
-        orderBy: { updatedAt: "desc" },
-      });
-      effectiveResumeId = defaultResume?.id;
+      effectiveResumeId = (await findUploadedResume(userId))?.id;
     }
 
     if (!effectiveResumeId) {
@@ -255,14 +256,15 @@ export class PipelineSyncService {
         applicationId: newApplication.id,
         userId,
         priority: input.priority ?? 0,
+          minimumScore: input.minimumScore,
       });
 
       return {
         applicationId: newApplication.id,
         jobId,
-        status: "QUEUED",
+        status: queueRecord ? "QUEUED" : "SAVED",
         created: true,
-        queued: true,
+        queued: Boolean(queueRecord),
         queueId: queueRecord?.id,
         matchScore,
       };
@@ -304,6 +306,10 @@ export class PipelineSyncService {
 
     const shouldAutoQueue = (loop.autoApplyEnabled || options.forceQueue === true);
 
+    // The employer's form gets the file itself, so a resume without one cannot be used.
+    const resumeId = !loop.resume || isUploadedResume(loop.resume) ? loop.resumeId : (await findUploadedResume(userId))?.id ?? null;
+    if (shouldAutoQueue && !resumeId) throw new Error("Upload a resume before this loop can apply to jobs.");
+
     // 2. Fetch jobs discovered by this loop (tagged with loop name or created by this user)
     const jobs = await prisma.job.findMany({
       where: {
@@ -315,7 +321,7 @@ export class PipelineSyncService {
     });
 
     // Scores saved with a job can be older than the profile, so they are worked out again.
-    const candidate = await jobMatchingService.getRealCandidateContext(userId, loop.resumeId);
+    const candidate = await jobMatchingService.getRealCandidateContext(userId, resumeId);
     const scores = new Map<string, number>();
     // Jobs from earlier runs may be gone. Only those that an employer still lists are used.
     const urls = jobs.map((job) => job.url);
@@ -353,7 +359,8 @@ export class PipelineSyncService {
           userId,
           jobId: job.id,
           loopId: loop.id,
-          resumeId: loop.resumeId,
+          resumeId,
+          minimumScore: loop.minimumMatchScore,
           autoApply,
           priority: 0,
         });
@@ -393,19 +400,8 @@ export class PipelineSyncService {
       });
     }
 
-    // 6. Broadcast realtime summary event
-    try {
-      eventEmitter.emit({
-        type: "application.status_changed",
-        userId,
-        applicationId: syncedResults[0]?.applicationId || loop.id,
-        status: shouldAutoQueue ? "QUEUED" : "SAVED",
-        jobId: syncedResults[0]?.jobId || "",
-        timestamp: new Date().toISOString(),
-      });
-    } catch {
-      // Non-blocking
-    }
+    // 6. Each application has already announced its own status. This refreshes the totals.
+    eventEmitter.emit({ type: "dashboard.stats_updated", userId, timestamp: new Date().toISOString() });
 
     const message = shouldAutoQueue
       ? `Pipeline synced: ${newlyQueuedCount} application(s) queued for submission, ${savedCount} saved. Daily quota remaining: ${remainingDailyQuota}/${dailyLimit}.`

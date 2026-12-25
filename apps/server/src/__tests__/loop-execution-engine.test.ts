@@ -408,7 +408,7 @@ test("Loop Execution Engine Suite", async (suite) => {
       const results = await engine.executeDueLoops();
 
       // Verify Prisma query strictly targeted ACTIVE loops with nextRunAt <= now or null
-      assert.equal(findManyCriteria.where.status, "ACTIVE");
+      assert.deepEqual(findManyCriteria.where.status, { in: ["ACTIVE", "ERROR"] }, "A failed loop is tried again, a paused one is not");
       assert.ok(findManyCriteria.where.OR);
 
       assert.equal(results.length, 2);

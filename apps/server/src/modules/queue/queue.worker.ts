@@ -30,9 +30,11 @@ class QueueWorker {
     this.isRunningLoop = true;
     this.stopping = false;
     logger.info(`[QueueWorker] 🚀 Persistent Queue Worker started [${this.workerId}]`);
-    // Immediately unlock any abandoned queue locks from previous crashed process
-    applicationQueueService.reclaimStaleLocks(0).catch(() => {});
-    queueService.reclaimStaleRunningJobs(0).catch(() => {});
+    // Unlock what a crashed process left behind, but nothing another server still works on
+    applicationQueueService.releaseAbandonedLocks()
+      .then(() => applicationQueueService.reclaimStaleLocks())
+      .catch((err) => logger.warn("[QueueWorker] Abandoned locks could not be released", { error: String(err).slice(0, 200) }));
+    queueService.reclaimStaleRunningJobs().catch(() => {});
     this.scheduleNextPoll();
   }
 

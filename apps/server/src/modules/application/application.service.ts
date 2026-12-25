@@ -17,6 +17,8 @@ import type {
     UpdateApplicationDTO,
 } from "./application.validators.js";
 import { prisma } from "@jobpilot/database";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
+import { CLOSED_STATUSES, SENT_STATUSES } from "../matching/job-gate.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 
 class ApplicationService {
@@ -209,6 +211,18 @@ class ApplicationService {
         }
 
         const updated = await applicationRepository.update(id, data);
+
+        // The queue entry follows, so that a worker never continues an application that is over.
+        if (data.status && data.status !== existing.status) {
+            const sent = SENT_STATUSES.includes(data.status) && data.status !== "REJECTED";
+            if (sent || CLOSED_STATUSES.includes(data.status)) {
+                await prisma.applicationQueue.updateMany({
+                    where: { applicationId: id, status: { not: "COMPLETED" } },
+                    data: { status: sent ? "COMPLETED" : "CANCELLED", completedAt: new Date(), lockedAt: null, lockedBy: null },
+                });
+            }
+            await agentRunStatusService.syncForApplication(id);
+        }
 
         // Record audit log for the transition
         try {

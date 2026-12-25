@@ -36,6 +36,8 @@ export interface RunLoopResponse {
 }
 
 const MAX_SIMILAR_JOBS = 20;
+/** A failed search is usually a job board or network problem, so it is tried again soon. */
+const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000;
 
 export class LoopExecutionEngine {
   private timer: NodeJS.Timeout | null = null;
@@ -402,6 +404,7 @@ export class LoopExecutionEngine {
           data: {
             status: "ERROR",
             lastRunAt: new Date(),
+            nextRunAt: new Date(Date.now() + RETRY_AFTER_ERROR_MS),
           },
         });
       } catch (dbErr) {
@@ -463,7 +466,7 @@ export class LoopExecutionEngine {
     try {
       dueLoops = await prisma.jobSearchLoop.findMany({
         where: {
-          status: "ACTIVE",
+          status: { in: ["ACTIVE", "ERROR"] },
           OR: [
             { nextRunAt: null },
             { nextRunAt: { lte: now } },
@@ -492,7 +495,9 @@ export class LoopExecutionEngine {
 
     for (const loop of dueLoops) {
       try {
-        const res = await this.executeLoop(loop.id, loop.userId);
+        // The jobs of a scheduled search reach the pipeline as well. Whether they are queued or
+        // only saved is the loop's own setting, and nothing is sent without approval.
+        const res = await this.executeLoop(loop.id, loop.userId, { syncPipeline: true });
         results.push({
           loopId: loop.id,
           loopName: loop.name,
