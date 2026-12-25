@@ -9,6 +9,8 @@ import formTool, { type CompleteApplicationOptions } from "../modules/agent/tool
 import autoFillNode from "../modules/agent/nodes/auto-fill.node.js";
 import type { AgentStateType } from "../modules/agent/graph/state.js";
 import applicationSubmitService from "../modules/application/application-submit.service.js";
+import applicationService from "../modules/application/application.service.js";
+import autoApplyService from "../modules/application/auto-apply.service.js";
 import checkpoints from "../modules/application/application-checkpoint.service.js";
 import tailoringService from "../modules/ai/tailoring.service.js";
 import applyService from "../modules/browser/apply.service.js";
@@ -150,6 +152,37 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
         const session = await prisma.browserSession.findFirstOrThrow({ where: { userId } });
         assert.doesNotMatch(session.state, /signed_in/);
         assert.equal((await read(await start("/members"))).status, "APPLIED", "the next application does not ask again");
+    });
+
+    await t.test("an employer that needs an account asks for the sign-in before anything else", async () => {
+        await prisma.browserSession.deleteMany({ where: { userId } });
+        const provider = t.mock.method(autoApplyService, "detectAtsProvider", () => "workday");
+        const adapter = t.mock.method(applyService, "applyWithAdapter");
+        process.env.REQUIRE_SUBMISSION_APPROVAL = "true";
+        try {
+            const id = await start("/members");
+            assert.equal((await read(id)).checkpoint?.kind, "sign_in");
+            const dto = applicationService.formatApplicationDTO(await prisma.application.findUniqueOrThrow({ where: { id }, include: { job: { include: { company: true } }, humanActions: true } }));
+            assert.equal(dto.questions[0]?.type, "sign_in", "the list can tell it from other questions");
+
+            await act(id, { sign_in: "done" });
+            assert.equal((await read(id)).checkpoint?.kind, "sign_in", "saying so is not enough");
+
+            const url = `${forms.url}/members`;
+            await applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: url, url, signIn: true });
+            const page = (applyService as any).held.get(id).page;
+            await page.fill("[name=pw]", "only-the-candidate-knows");
+            await Promise.all([page.waitForEvent("load"), page.click("button")]);
+            await act(id, { sign_in: "done" });
+            assert.equal(((await pending(id)).questions as any)[0].type, "approval", "approval comes after the sign-in");
+            assert.equal(adapter.mock.callCount(), 0, "no form was opened yet");
+
+            assert.equal((await act(id, { submission_approval: "yes" })).status, "APPLIED");
+        } finally {
+            process.env.REQUIRE_SUBMISSION_APPROVAL = "false";
+            provider.mock.restore();
+            adapter.mock.restore();
+        }
     });
 
     await t.test("another candidate does not inherit the session", async () => {
