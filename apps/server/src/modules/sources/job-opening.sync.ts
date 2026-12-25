@@ -105,7 +105,8 @@ export class JobOpeningSync {
      *
      * Reading a board closes what is missing from it, but only when the whole
      * board could be read. This covers the rest: boards that are too large, that
-     * fail, or that were removed from the list.
+     * fail, or that were removed from the list. Openings without a working apply
+     * address are closed as well.
      */
     async prune(now = new Date()): Promise<PruneSummary> {
         // Boards that were removed from the list are included, since nothing else would close their openings.
@@ -127,6 +128,7 @@ export class JobOpeningSync {
         }));
         await prisma.jobOpening.updateMany({ where: { id: { in: open } }, data: { lastSeenAt: now } });
         const gone = await prisma.jobOpening.updateMany({ where: { id: { in: closed } }, data: { closedAt: now } });
+        const unreachable = await repository.closeWithoutUrl(now, this.boards === JOB_BOARDS ? undefined : this.boards.map((board) => board.key));
         // Nobody has confirmed these for days, and their board gives no answer.
         const expired = await prisma.jobOpening.updateMany({
             where: { ...scope, closedAt: null, lastSeenAt: { lt: new Date(now.getTime() - OPENING_MAX_AGE_DAYS * 86_400_000) } },
@@ -134,7 +136,7 @@ export class JobOpeningSync {
         });
         const purged = await prisma.jobOpening.deleteMany({ where: { ...scope, closedAt: { lt: new Date(now.getTime() - PURGE_AFTER_MS) } } });
 
-        const summary: PruneSummary = { closed: gone.count + expired.count, confirmed: open.length, purged: purged.count };
+        const summary: PruneSummary = { closed: gone.count + unreachable + expired.count, confirmed: open.length, purged: purged.count };
         if (summary.closed + summary.purged > 0) logger.info("Closed job openings removed", { ...summary });
         return summary;
     }
