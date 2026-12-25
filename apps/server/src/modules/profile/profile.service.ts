@@ -1,5 +1,6 @@
 import profileRepository from "./profile.repository.js";
 
+import type { ExtractedResumeData } from "../resume/resume-parser.service.js";
 import type {
     CreateProfileDTO,
     UpdateProfileDTO,
@@ -30,6 +31,11 @@ class ProfileService {
             userId,
             data,
         );
+    }
+
+    /** Saves what a resume says without touching anything it does not mention. */
+    async mergeResume(userId: string, data: ExtractedResumeData, resumeId?: string) {
+        return profileRepository.mergeResume(userId, data, resumeId);
     }
 
     async deleteProfile(
