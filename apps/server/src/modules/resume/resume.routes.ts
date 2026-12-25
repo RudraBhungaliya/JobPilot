@@ -37,11 +37,10 @@ const upload = multer({
 
 const router = Router();
 
-// Text-only resume parsing route
+// Parsing alone needs no account; saving the result to the profile does.
 router.post("/parse-text", (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (authHeader) {
-        return authMiddleware(req, res, () => resumeController.parseTextDirect(req, res));
+    if (req.headers.authorization || req.body?.saveToProfile === true) {
+        return authMiddleware(req, res, (error?: unknown) => (error ? next(error) : void resumeController.parseTextDirect(req, res)));
     }
     return resumeController.parseTextDirect(req, res);
 });
