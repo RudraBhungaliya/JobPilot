@@ -27,6 +27,7 @@ export function toSourceJob(opening: StoredOpening): SourceJob {
         department: opening.department ?? undefined,
         employmentType: opening.employmentType ?? undefined,
         workMode: opening.workMode ?? undefined,
+        isRemote: opening.isRemote,
         salaryText: opening.salaryText ?? undefined,
         skills: opening.skills,
         publishedAt: opening.publishedAt ?? undefined,
@@ -63,8 +64,14 @@ class LiveAtsService {
             sources,
             limit,
             accept,
+            category: input.category,
+            offset: input.offset,
         });
         return openings.map(toSourceJob);
+    }
+
+    countSources(sources: string[] | undefined, input: SourceSearchInput): Promise<number> {
+        return repository.count({ keyword: input.keyword, location: input.location, remote: input.remote, indiaOnly: input.indiaOnly, category: input.category, sources });
     }
 
     searchGreenhouse(input: SourceSearchInput): Promise<SourceJob[]> {

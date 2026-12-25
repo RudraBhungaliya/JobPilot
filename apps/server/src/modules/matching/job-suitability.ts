@@ -61,6 +61,16 @@ export function classifyRole(title: string): RoleFamily {
     return family === "other" && FIELDLESS_TITLE.test(title) ? "engineering" : family;
 }
 
+/** Sales, support and similar families also hold a few jobs that are engineering work. */
+const ENGINEERING_IN_BUSINESS = /\b(solutions? (engineer|architect)|forward[\s-]deployed (software )?engineer|field engineer|support engineer|technical architect|technical consult(ant|ing)|(salesforce|sap|crm) (developer|engineer|architect))\b/i;
+
+/** Only these jobs are tagged with technologies: a sales posting names the products it sells. */
+export function isTechnicalRole(title: string): boolean {
+    if (/\b(project|program|programme) manager\b/i.test(title)) return false;
+    if (ENGINEERING_FAMILIES.has(classifyRole(title))) return true;
+    return ENGINEERING_IN_BUSINESS.test(title) && !/\b(sales|account (executive|manager)|recruit(er|ing|ment)|marketing)\b/i.test(title);
+}
+
 export interface Seniority {
     level: "intern" | "entry" | "mid" | "senior" | "lead" | null;
     /** Years a candidate normally needs for the level. */
@@ -243,4 +253,22 @@ export function findSkillGap(fit: CandidateFit, title: string, matched: number, 
 export function vacancyKey(job: { title: string; company: string; location?: string | null }): string {
     const clean = (value: string) => value.toLowerCase().replace(/\bcopy( \d+)?\b/g, "").replace(/[^\p{L}\p{N}+#]+/gu, " ").trim();
     return `${clean(job.company)}|${clean(job.title)}|${clean((job.location ?? "").split(/[,|-]/)[0]!)}`;
+}
+
+/** Points a job loses for each better job of the same employer above it. */
+const SAME_EMPLOYER_PENALTY = 3;
+
+/** Best matches first, without letting one large employer fill the page. */
+export function diversify<T>(items: T[], score: (item: T) => number, employer: (item: T) => string): T[] {
+    const seen = new Map<string, number>();
+    return [...items]
+        .sort((a, b) => score(b) - score(a))
+        .map((item) => {
+            const key = employer(item).trim().toLowerCase();
+            const above = seen.get(key) ?? 0;
+            seen.set(key, above + 1);
+            return { item, rank: score(item) - above * SAME_EMPLOYER_PENALTY };
+        })
+        .sort((a, b) => b.rank - a.rank)
+        .map(({ item }) => item);
 }

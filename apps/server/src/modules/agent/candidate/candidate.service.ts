@@ -70,7 +70,7 @@ class CandidateService {
       ethnicity: null,
       veteranStatus: profile?.veteran != null ? (profile.veteran ? "Yes" : "No") : null,
       disabilityStatus: profile?.disability != null ? (profile.disability ? "Yes" : "No") : null,
-      nationality: profile?.nationality || profile?.country,
+      nationality: profile?.nationality,
 
       address: profile?.address,
       addressLine2: null,

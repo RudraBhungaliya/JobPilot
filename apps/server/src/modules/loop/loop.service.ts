@@ -1,8 +1,21 @@
 import { prisma } from "@jobpilot/database";
 import liveAtsService from "../sources/live-ats.service.js";
 import loopExecutionEngine from "./loop-execution.engine.js";
+import { getEnv } from "../../config/env.js";
 import logger from "../../core/logger/logger.js";
+import type { ApplicationStatus } from "@jobpilot/database";
+import { SENT_STATUSES } from "../matching/job-gate.service.js";
+import { findUploadedResume } from "../resume/uploaded-resume.js";
 import type { CreateLoopDTO, UpdateLoopDTO } from "./loop.types.js";
+
+/** Keeps a limit in its range. Zero, text and missing values become the default. */
+const within = (value: unknown, min: number, max: number, fallback: number) => {
+  const number = Math.round(Number(value));
+  return Number.isFinite(number) && number > 0 ? Math.min(max, Math.max(min, number)) : fallback;
+};
+const applicationLimit = (value: unknown) => within(value, 1, getEnv().MAX_DAILY_QUEUE, getEnv().MAX_DAILY_QUEUE);
+const discoveryLimit = (value: unknown) => within(value, 1, 200, 50);
+const matchScore = (value: unknown) => within(value, getEnv().MIN_QUEUE_MATCH_SCORE, 100, getEnv().MIN_QUEUE_MATCH_SCORE);
 
 const FIRST_RUN_GRACE_MS = 5 * 60 * 1000;
 
@@ -12,17 +25,7 @@ export class LoopService {
       throw new Error("Loop name and at least one target job title are required.");
     }
 
-    let resume = data.resumeId
-      ? await prisma.resume.findFirst({ where: { id: data.resumeId, userId } })
-      : null;
-
-    if (!resume) {
-      resume = await prisma.resume.findFirst({
-        where: { userId },
-        orderBy: { updatedAt: "desc" },
-      });
-    }
-
+    const resume = await findUploadedResume(userId, data.resumeId);
     if (!resume) {
       throw new Error("Upload a resume before creating a search loop.");
     }
@@ -42,8 +45,9 @@ export class LoopService {
         maximumCompensation: data.maximumCompensation,
         targetTiers: data.targetTiers || [],
         autoApplyEnabled: data.autoApplyEnabled ?? false,
-        dailyApplicationLimit: data.dailyApplicationLimit || 10,
-        dailyDiscoveryLimit: data.dailyDiscoveryLimit || 50,
+        dailyApplicationLimit: applicationLimit(data.dailyApplicationLimit),
+        dailyDiscoveryLimit: discoveryLimit(data.dailyDiscoveryLimit),
+        minimumMatchScore: matchScore(data.minimumMatchScore),
         priorityStrategy: data.priorityStrategy || "RELEVANCE",
         resumeId: resume.id,
         userId,
@@ -67,14 +71,25 @@ export class LoopService {
       orderBy: { createdAt: "desc" },
     });
 
-    return loops.map((loop) => ({
-      ...loop,
-      realtimeStats: {
-        appliedCount: loop.appliedCount,
-        discoveredCount: loop.discoveredCount,
-        interviewCount: loop.interviewCount,
-      },
-    }));
+    const applications = await prisma.application.findMany({
+      where: { userId, status: { not: "ARCHIVED" }, job: { tags: { hasSome: loops.map((loop) => loop.name) } } },
+      select: { status: true, job: { select: { tags: true } } },
+    });
+
+    return loops.map((loop) => {
+      const count = (...statuses: ApplicationStatus[]) =>
+        applications.filter(({ status, job }) => statuses.includes(status) && job.tags.includes(loop.name)).length;
+      return {
+        ...loop,
+        realtimeStats: {
+          appliedCount: count(...SENT_STATUSES),
+          inProgressCount: count("QUEUED", "RUNNING", "TAILORING", "RESUMED", "READY_TO_SUBMIT", "SUBMITTING", "RETRYING"),
+          waitingUserCount: count("WAITING_FOR_USER", "VERIFICATION_PENDING", "REVIEW_REQUIRED"),
+          discoveredCount: loop.discoveredCount,
+          interviewCount: count("INTERVIEW", "OFFER"),
+        },
+      };
+    });
   }
 
   async getLoopById(userId: string, loopId: string) {
@@ -101,10 +116,25 @@ export class LoopService {
       throw new Error("Job search loop not found.");
     }
 
+    if (data.resumeId && (await findUploadedResume(userId, data.resumeId))?.id !== data.resumeId) {
+      throw new Error("That resume was not found. Upload it again.");
+    }
+
+    // Jobs carry the name of the loop that found them, so they follow a new name.
+    const newName = data.name?.trim();
+    if (newName && newName !== existing.name) {
+      const found = await prisma.job.findMany({ where: { userId, tags: { has: existing.name } }, select: { id: true, tags: true } });
+      const shared = await prisma.jobSearchLoop.count({ where: { userId, name: existing.name, id: { not: loopId } } }) > 0;
+      await prisma.$transaction(found.map(({ id, tags }) => prisma.job.update({
+        where: { id },
+        data: { tags: [...new Set([...tags.filter((tag) => shared || tag !== existing.name), newName])] },
+      })));
+    }
+
     const updated = await prisma.jobSearchLoop.update({
       where: { id: loopId },
       data: {
-        ...(data.name && { name: data.name }),
+        ...(newName && { name: newName }),
         ...(data.status && { status: data.status }),
         ...(data.targetCountries && { targetCountries: data.targetCountries }),
         ...(data.targetLocations && { targetLocations: data.targetLocations }),
@@ -118,8 +148,9 @@ export class LoopService {
         ...(data.maximumCompensation !== undefined && { maximumCompensation: data.maximumCompensation }),
         ...(data.targetTiers && { targetTiers: data.targetTiers }),
         ...(data.autoApplyEnabled !== undefined && { autoApplyEnabled: data.autoApplyEnabled }),
-        ...(data.dailyApplicationLimit && { dailyApplicationLimit: data.dailyApplicationLimit }),
-        ...(data.dailyDiscoveryLimit && { dailyDiscoveryLimit: data.dailyDiscoveryLimit }),
+        ...(data.dailyApplicationLimit && { dailyApplicationLimit: applicationLimit(data.dailyApplicationLimit) }),
+        ...(data.dailyDiscoveryLimit && { dailyDiscoveryLimit: discoveryLimit(data.dailyDiscoveryLimit) }),
+        ...(data.minimumMatchScore !== undefined && { minimumMatchScore: matchScore(data.minimumMatchScore) }),
         ...(data.priorityStrategy && { priorityStrategy: data.priorityStrategy }),
         ...(data.resumeId && { resumeId: data.resumeId }),
       },

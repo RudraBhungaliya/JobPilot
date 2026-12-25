@@ -1,4 +1,5 @@
 import { prisma } from "@jobpilot/database";
+import type { ApplicationStatus } from "@jobpilot/database";
 import { getEnv } from "../../config/env.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { JobScorecard } from "../agent/evaluation/evaluation.types.js";
@@ -13,10 +14,22 @@ export class JobNotEligibleError extends AppError {
     }
 }
 
-export type GateCode = "UNTRUSTED_SOURCE" | "DAILY_LIMIT" | "PROFILE_INCOMPLETE" | "NOT_SUITABLE" | "LOW_MATCH" | "JOB_CLOSED" | "NOT_VERIFIED";
+export type GateCode = "ALREADY_APPLIED" | "UNTRUSTED_SOURCE" | "DAILY_LIMIT" | "PROFILE_INCOMPLETE" | "NOT_SUITABLE" | "LOW_MATCH" | "JOB_CLOSED" | "NOT_VERIFIED";
 export type GateResult =
     | { eligible: true; scorecard: JobScorecard }
     | { eligible: false; code: GateCode; message: string; scorecard?: JobScorecard };
+
+/** The employer has the application, whatever happened to it afterwards. */
+export const SENT_STATUSES: ApplicationStatus[] = ["SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "REJECTED"];
+
+/** The candidate or the employer ended it, so nothing may be sent any more. */
+export const CLOSED_STATUSES: ApplicationStatus[] = ["WITHDRAWN", "ARCHIVED", "REJECTED"];
+
+export interface GateOptions {
+    applicationId?: string;
+    /** A search loop can ask for more than the general minimum, never for less. */
+    minimumScore?: number;
+}
 
 export interface GateJob {
     title: string;
@@ -49,12 +62,19 @@ class JobGateService {
         return { opening: null, boardKey: board?.key ?? null };
     }
 
-    async evaluate(userId: string, job: GateJob, applicationId?: string): Promise<GateResult> {
+    async evaluate(userId: string, job: GateJob, { applicationId, minimumScore = 0 }: GateOptions = {}): Promise<GateResult> {
         const { MAX_DAILY_QUEUE, MIN_QUEUE_MATCH_SCORE } = getEnv();
+        const minimum = Math.max(MIN_QUEUE_MATCH_SCORE, minimumScore);
         const { opening, boardKey } = await this.findOpening(job);
 
         if (!parseTrustedPosting(job.url, boardKey)) {
             return { eligible: false, code: "UNTRUSTED_SOURCE", message: "Auto-apply works only with jobs on Greenhouse, Lever, Ashby and Workday. Apply to this one on the employer's site." };
+        }
+
+        // The same opening can be saved twice, under its own address and its application address.
+        const urls = [job.url, opening?.url, opening?.applyUrl].filter((url): url is string => Boolean(url));
+        if (await prisma.application.count({ where: { userId, status: { in: SENT_STATUSES }, job: { url: { in: urls } } } }) > 0) {
+            return { eligible: false, code: "ALREADY_APPLIED", message: "You have already applied to this job." };
         }
 
         let scorecard: JobScorecard;
@@ -72,8 +92,8 @@ class JobGateService {
         if (scorecard.unsuitable) {
             return { eligible: false, code: "NOT_SUITABLE", message: `This job does not fit your profile. ${scorecard.unsuitable.message}`, scorecard };
         }
-        if (scorecard.matchScore < MIN_QUEUE_MATCH_SCORE) {
-            return { eligible: false, code: "LOW_MATCH", message: `This job matches your profile ${scorecard.matchScore}%. At least ${MIN_QUEUE_MATCH_SCORE}% is needed to auto-apply.`, scorecard };
+        if (scorecard.matchScore < minimum) {
+            return { eligible: false, code: "LOW_MATCH", message: `This job matches your profile ${scorecard.matchScore}%. At least ${minimum}% is needed to auto-apply.`, scorecard };
         }
         if (await this.queuedToday(userId, applicationId) >= MAX_DAILY_QUEUE) {
             return { eligible: false, code: "DAILY_LIMIT", message: `You have reached today's limit of ${MAX_DAILY_QUEUE} queued applications.`, scorecard };
@@ -91,11 +111,11 @@ class JobGateService {
     }
 
     /** Throws JobNotEligibleError when the application may not be queued. */
-    async assertQueueable(userId: string, applicationId: string): Promise<void> {
+    async assertQueueable(userId: string, applicationId: string, minimumScore?: number): Promise<void> {
         const application = await prisma.application.findFirst({ where: { id: applicationId, userId }, include: { job: { include: { company: true } } } });
         if (!application) throw new AppError("Application not found.", 404);
         const { job } = application;
-        const result = await this.evaluate(userId, { ...job, company: job.company.name }, applicationId);
+        const result = await this.evaluate(userId, { ...job, company: job.company.name }, { applicationId, minimumScore });
         if (result.scorecard) {
             await prisma.application.update({ where: { id: applicationId }, data: { matchScore: result.scorecard.matchScore, scorecard: result.scorecard as object } });
         }

@@ -1,23 +1,38 @@
-import { classifySeniority, requiredYears } from "../../matching/job-suitability.js";
+import { classifySeniority, isTechnicalRole, requiredYears } from "../../matching/job-suitability.js";
+
+/**
+ * "Go", "Node" and "Express" are also ordinary words, so on their own they count
+ * only as capitalised names beside another technology. These patterns are case
+ * sensitive, so text must not be lowercased before it is checked.
+ */
+const LANGUAGE = "(?:Python|Java(?:Script)?|TypeScript|Rust|C\\+\\+|C#|C|Kotlin|Scala|Ruby|PHP|Swift|Bash|SQL|Node(?:\\.?js)?|React|Docker)";
+const LIST = "(?:\\s*[,/|;•]\\s*(?:and\\s+|or\\s+)?|\\s+(?:and|or)\\s+)";
+const GO = new RegExp([
+    "\\b[Gg]olang\\b", "\\bGOLANG\\b",
+    `(?<![\\w+#.])${LANGUAGE}${LIST}Go\\b(?![-\\w])(?!\\s+to\\b)`,
+    `\\bGo${LIST}${LANGUAGE}(?![\\w])`,
+    "\\b[Gg]o\\s+(?:developer|engineer|backend|programming|microservices?|Developer|Engineer|Backend)\\b",
+    "\\b(?:written|built|coding|programming|services|experience|proficien\\w+|fluen\\w+|expertise)\\s+(?:in|with)\\s+Go\\b(?![-\\w])(?!\\s+to\\b)",
+].join("|"));
 
 export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
-    { name: "TypeScript", pattern: /\btypescript\b|\bts\b/i },
+    { name: "TypeScript", pattern: /\btypescript\b|\bJS\s*[/,]\s*TS\b|\bTS\s*[/,]\s*(?:JS|React|Node)\b/i },
     { name: "JavaScript", pattern: /\bjavascript\b|(?<!\.|next |node |react |vue )\bjs\b/i },
-    { name: "React", pattern: /\breact(?:\.?js)?\b(?!\s+(?:to|quickly|well)\b)/i },
+    { name: "React", pattern: /\b(?:[Rr]eact|REACT)(?:\.?(?:js|JS))\b|\bReact\b(?!\s+(?:to|quickly|well)\b)|\bREACT\b|\breact\s+(?:native|developer|engineer|components?|hooks|frontend)\b|\breact(?:\s+(?:and|or)\s+|\s*[,/]\s*)(?:typescript|javascript|node|next|redux|vue|angular)|(?:typescript|javascript|html|css)\s*[,/]\s*react\b/ },
     { name: "Next.js", pattern: /\bnext[\s.]?js\b/i },
-    { name: "Node.js", pattern: /\bnode(?:\.js|js)?\b/i },
+    { name: "Node.js", pattern: /\b(?:[Nn]ode|NODE)[\s.]?(?:js|JS|Js)\b|\bNode\b(?=\s*(?:[,/|;•)]|$|and\b|[Dd]eveloper|[Ee]ngineer|[Bb]ackend))/m },
     { name: "Python", pattern: /\bpython\b/i },
     { name: "Java", pattern: /\bjava\b(?!script)/i },
     { name: "C++", pattern: /\bc\+\+/i },
     { name: "C#", pattern: /\bc#|\bcsharp\b/i },
-    { name: "Golang", pattern: /\bgolang\b|\bgo\s+(?:developer|engineer|backend)\b/i },
+    { name: "Go", pattern: GO },
     { name: "Rust", pattern: /\brust\b/i },
     { name: "PostgreSQL", pattern: /\bpostgres(?:ql)?\b/i },
     { name: "MySQL", pattern: /\bmysql\b/i },
     { name: "MongoDB", pattern: /\bmongodb\b|\bmongo\b/i },
     { name: "Redis", pattern: /\bredis\b/i },
     { name: "GraphQL", pattern: /\bgraphql\b/i },
-    { name: "REST", pattern: /\brestful\b|\brest(?:\s+|-)?(?:apis?|services?|endpoints?|web)\b/i },
+    { name: "REST", pattern: /\b(?:REST|[Rr]est)(?:ful|FUL)\b|\bREST\b(?=\s*(?:[,/|;).]|$|and\b|or\b|API|api|[Ww]eb|[Ss]ervices?|[Ee]ndpoints?|based|architecture))|\b[Rr]est[\s-]?(?:api|API)s?\b|\b[Rr]est[\s-]endpoints?\b/m },
     { name: "Docker", pattern: /\bdocker\b/i },
     { name: "Kubernetes", pattern: /\bkubernetes\b|\bk8s\b/i },
     { name: "AWS", pattern: /\baws\b|amazon\s+web\s+services/i },
@@ -49,12 +64,24 @@ export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "Terraform", pattern: /\bterraform\b/i },
 ];
 
+/** Technologies a posting names, or none when the job itself is not technical. */
+export function detectJobSkills(title: string, description: string): string[] {
+    if (!isTechnicalRole(title)) return [];
+    const text = `${title}\n${description}`;
+    return KNOWN_TECH_SKILLS.filter(({ pattern }) => pattern.test(text)).map(({ name }) => name).slice(0, 20);
+}
+
 function escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Short names that are clear in a list of skills but not in a sentence. */
+const SKILL_ALIASES: Record<string, string> = { go: "Go", node: "Node.js", ts: "TypeScript", js: "JavaScript", rest: "REST", "rest api": "REST", "rest apis": "REST", postgres: "PostgreSQL", k8s: "Kubernetes" };
+
 /** "NextJS" and "next.js" are the same skill. Other skills keep the candidate's spelling. */
-function canonicalSkill(skill: string): string {
+export function canonicalSkill(skill: string): string {
+    const alias = SKILL_ALIASES[skill.trim().toLowerCase()];
+    if (alias) return alias;
     const known = KNOWN_TECH_SKILLS.find(({ name, pattern }) =>
         name.toLowerCase() === skill.toLowerCase() || skill.match(pattern)?.[0].length === skill.length);
     return known?.name ?? skill;
@@ -102,7 +129,7 @@ class MatchingService {
         score: number;
         reason: string;
     } {
-        const text = jobText.toLowerCase();
+        const text = jobText;
         const normalizedCandidate = Array.from(
             new Set(candidateSkills.map((s) => s.trim()).filter(Boolean))
         );

@@ -14,3 +14,6 @@ coverage
 scratch/
 # Uploaded resumes and other personal files
 apps/server/uploads/
+
+# Database dumps contain personal data
+*.dump
