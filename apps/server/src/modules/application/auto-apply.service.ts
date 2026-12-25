@@ -2,13 +2,14 @@ import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
-import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
+import jobGate, { CLOSED_STATUSES, JobNotEligibleError } from "../matching/job-gate.service.js";
 import jobLiveness from "../sources/job-liveness.service.js";
 import atsRateLimiter from "../queue/ats-rate-limiter.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
 import humanActionService from "../human-action/human-action.service.js";
 import applyAdapterRegistry from "./adapters/apply-adapter.registry.js";
+import { findUploadedResume } from "../resume/uploaded-resume.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import type { StopKind } from "../agent/tools/form.tool.js";
@@ -109,43 +110,11 @@ export class AutoApplyService {
         }
 
         // 3. Load or initialize real resume
-        let resumeId = input.resumeId;
-        let resume = null;
-
-        if (resumeId) {
-            resume = await prisma.resume.findFirst({ where: { id: resumeId, userId } });
-        }
-
-        if (!resume) {
-            resume = await prisma.resume.findFirst({
-                where: { userId },
-                orderBy: { updatedAt: "desc" },
-            });
-        }
-
+        const resume = await findUploadedResume(userId, input.resumeId);
         if (!resume) {
             throw new Error("Please upload a resume before queueing an application.");
         }
-
-        if (!resume.extractedText) {
-            const profileSkills = Array.isArray(profile.skills)
-                ? profile.skills.map((s: any) => typeof s === "string" ? s : s.name).join(", ")
-                : "";
-            const autoText = [
-                `${profile.firstName} ${profile.lastName}`,
-                profile.currentTitle || "",
-                `Email: ${profile.email || user.email}`,
-                `Phone: ${profile.phone}`,
-                profileSkills ? `Skills: ${profileSkills}` : "",
-            ].filter(Boolean).join("\n");
-
-            resume = await prisma.resume.update({
-                where: { id: resume.id },
-                data: { extractedText: autoText, status: "READY" },
-            });
-        }
-
-        resumeId = resume.id;
+        const resumeId = resume.id;
 
         // 4. Load or Upsert Real Job in PostgreSQL
         let job = null;
@@ -279,6 +248,8 @@ export class AutoApplyService {
             priority: input.priority ?? 0,
         });
 
+        if (!queueRecord) throw new Error("The application could not be added to the queue. Please try again.");
+
         // 10. Create Audit Log & trigger immediate worker dispatch
         await auditService.create(userId, {
             action: "APPLICATION_CREATED",
@@ -298,8 +269,8 @@ export class AutoApplyService {
 
         return {
             applicationId: currentApp.id,
-            queueId: queueRecord?.id || currentApp.id,
-            status: "QUEUED",
+            queueId: queueRecord.id,
+            status: queueRecord.status,
             job: {
                 id: job.id,
                 title: job.title,
@@ -383,6 +354,8 @@ export class AutoApplyService {
                 await applicationQueueService.markFailed(queueJobId, "Job has no valid application URL", false);
                 return false;
             }
+
+            if (CLOSED_STATUSES.includes(fullApp.status)) return await this.cancel(queueJobId);
 
             // 2. Duplicate prevention & prior submission check
             if (["APPLIED", "SUBMITTED", "INTERVIEW", "ACCEPTED"].includes(fullApp.status)) {
@@ -563,6 +536,10 @@ export class AutoApplyService {
             console.log(`[AutoApplyService] Waiting for rate limiter slot on provider: ${atsProvider}`);
             await atsRateLimiter.waitForSlot(atsProvider);
 
+            // Preparing takes time, and the candidate may have withdrawn meanwhile.
+            const latest = await prisma.application.findUnique({ where: { id: fullApp.id }, select: { status: true } });
+            if (latest && CLOSED_STATUSES.includes(latest.status)) return await this.cancel(queueJobId);
+
             // 8. Transition to SUBMITTING (guarantees WAITING_FOR_USER -> RESUMED -> SUBMITTING lifecycle)
             await ApplicationStateMachine.transition({
                 applicationId: fullApp.id,
@@ -657,6 +634,14 @@ export class AutoApplyService {
         } finally {
             clearInterval(heartbeat);
         }
+    }
+
+    private async cancel(queueJobId: string): Promise<false> {
+        await prisma.applicationQueue.update({
+            where: { id: queueJobId },
+            data: { status: "CANCELLED", completedAt: new Date(), lockedAt: null, lockedBy: null },
+        });
+        return false;
     }
 
     private async failClosed(queueJobId: string, application: any, reason: string): Promise<false> {

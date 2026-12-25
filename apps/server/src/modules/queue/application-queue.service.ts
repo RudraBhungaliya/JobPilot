@@ -10,6 +10,23 @@ export interface EnqueueApplicationInput {
     priority?: number;
     maxAttempts?: number;
     availableAt?: Date;
+    /** The score that the search loop asks for, when a loop queues the job. */
+    minimumScore?: number;
+}
+
+/** Lock owners are named "worker-<process id>-<start>" or "direct-<process id>". */
+function isLockOwnerRunning(lockedBy: string | null): boolean {
+    const pid = Number(lockedBy?.match(/^(?:worker|direct)-(\d+)/)?.[1]);
+    // An owner of another kind is left to the lease.
+    if (!pid) return lockedBy !== null;
+    // This process has only just started, so an equal id belongs to an earlier one.
+    if (pid === process.pid) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
 }
 
 export class ApplicationQueueService {
@@ -33,7 +50,7 @@ export class ApplicationQueueService {
                     return existing;
                 }
 
-                await jobGate.assertQueueable(input.userId, input.applicationId);
+                await jobGate.assertQueueable(input.userId, input.applicationId, input.minimumScore);
                 // If failed or cancelled, re-activate queue entry
                 return await prisma.applicationQueue.update({
                     where: { id: existing.id },
@@ -50,7 +67,7 @@ export class ApplicationQueueService {
                 });
             }
 
-            await jobGate.assertQueueable(input.userId, input.applicationId);
+            await jobGate.assertQueueable(input.userId, input.applicationId, input.minimumScore);
 
             // First, because a worker can claim the record as soon as it exists
             try {
@@ -112,6 +129,25 @@ export class ApplicationQueueService {
             logger.debug({ err }, "Error in reclaimStaleLocks");
             return 0;
         }
+    }
+
+    /**
+     * Releases what a stopped process on this computer left locked, without
+     * waiting for the lease. Work of a server that still runs is not touched.
+     */
+    async releaseAbandonedLocks(): Promise<number> {
+        const locked = await prisma.applicationQueue.findMany({ where: { status: "PROCESSING" }, select: { id: true, lockedBy: true } });
+        const abandoned = locked.filter(({ lockedBy }) => !isLockOwnerRunning(lockedBy));
+        let released = 0;
+        for (const { id, lockedBy } of abandoned) {
+            const { count } = await prisma.applicationQueue.updateMany({
+                where: { id, status: "PROCESSING", lockedBy },
+                data: { status: "QUEUED", lockedAt: null, lockedBy: null },
+            });
+            released += count;
+        }
+        if (released > 0) logger.info(`[ApplicationQueueService] Released ${released} lock(s) of stopped workers`);
+        return released;
     }
 
     /**

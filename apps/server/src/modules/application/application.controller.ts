@@ -231,7 +231,9 @@ class ApplicationController {
 
             return res.status(202).json({
                 success: true,
-                message: "Application queued successfully for real-time auto-apply execution.",
+                message: result.status === "WAITING_FOR_USER"
+                    ? "This application is already waiting for your review."
+                    : "Application added to the queue.",
                 data: result,
             });
         } catch (error: any) {
