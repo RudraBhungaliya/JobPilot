@@ -361,7 +361,7 @@ class ApplicationController {
 
         const checkpoint = await checkpoints.load(id);
         try {
-            await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url });
+            await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url, signIn: checkpoint?.kind === "sign_in" });
             return res.status(200).json({ success: true, message: "The employer's page is open in a new browser window." });
         } catch (error) {
             const unavailable = error instanceof LiveBrowserUnavailableError;

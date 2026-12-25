@@ -76,6 +76,12 @@ const PAGES: Record<string, string> = {
     "/captcha": simple(send("/captcha"), '<div class="h-captcha" style="width:300px;height:80px">I am human</div>'),
     "/login": page('<form><label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>'),
     "/members": simple(`${send("/members")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
+    // Drawn late, with a "Sign In" link in the header and a choice that covers the "Apply" button.
+    "/portal": page(`<div id="app"></div><script>setTimeout(() => {
+        app.innerHTML = '<button>Sign In</button><h1>Engineer</h1><button id="apply">Apply</button><div id="choice" hidden style="position:fixed;inset:0;background:#fff"><button>Autofill with Resume</button><button id="manual">Apply Manually</button></div>';
+        document.querySelector('#apply').onclick = () => { document.querySelector('#choice').hidden = false; };
+        document.querySelector('#manual').onclick = () => { location.href = '/login'; };
+    }, 1500)</script>`),
     // The code is valid only on the page that asked for it.
     "/code": page(`<div id="app"><label>Code <input autocomplete="one-time-code" name="otp"></label><button onclick="check()">Verify</button></div>
         <script>window.expected = String(Math.floor(100000 + Math.random() * 900000)); fetch('/code-sent', { method: 'POST', body: JSON.stringify({ code: [expected] }) });

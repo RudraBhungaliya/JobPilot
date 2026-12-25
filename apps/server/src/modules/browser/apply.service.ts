@@ -2,6 +2,9 @@ import type { BrowserContext, Page } from "playwright";
 import browserPool from "./browser.manager.js";
 import browserSessions from "./browser-session.service.js";
 import { getEnv } from "../../config/env.js";
+import { findFormRoot } from "./form/form-scanner.js";
+import { detectHumanVerification, isSignedOut, waitForContent } from "./form/page-state.js";
+import formTool from "../agent/tools/form.tool.js";
 import logger from "../../core/logger/logger.js";
 import atsAdapterFactory from "../ats/adapters/adapter.factory.js";
 import type { ATSExecutionContext, ATSExecutionResult } from "../ats/adapters/base.adapter.js";
@@ -38,7 +41,9 @@ class ApplyService {
             const result = await adapter.execute(open.page, { ...context, pageIsOpen: reused !== null });
             const waiting = result.status === "WAITING_FOR_USER";
             hold = waiting && (open.live || /2FA_OTP|EMAIL_VERIFICATION/.test(result.verificationType ?? ""));
-            await browserSessions.save(context.userId, context.url, open.context)
+            // A filled field behind the sign-in shows that the session has an account.
+            const signedIn = result.stop === "sign_in" ? false : reused?.live || (result.metadata?.filledCount ?? 0) > 0 ? true : undefined;
+            await browserSessions.save(context.userId, context.url, open.context, signedIn)
                 .catch((error) => logger.warn("Browser session could not be saved", { error: String(error).slice(0, 200) }));
             return result;
         } catch (error) {
@@ -68,7 +73,7 @@ class ApplyService {
      * the candidate can sign in or solve a challenge. The application then
      * continues in the same window.
      */
-    async openLiveBrowser(input: { userId: string; applicationId: string; jobUrl: string; url: string }): Promise<void> {
+    async openLiveBrowser(input: { userId: string; applicationId: string; jobUrl: string; url: string; signIn?: boolean }): Promise<void> {
         if (!this.canOpenLiveBrowser()) throw new LiveBrowserUnavailableError("A browser window can only be opened when JobPilot runs on your own computer.");
         const existing = this.held.get(input.applicationId);
         if (existing?.live) {
@@ -79,8 +84,10 @@ class ApplyService {
         const browser = await chromium.launch({ headless: getEnv().NODE_ENV === "test" });
         try {
             const context = await browser.newContext({ storageState: await browserSessions.load(input.userId, input.jobUrl) ?? undefined, viewport: null });
-            const page = await context.newPage();
+            let page = await context.newPage();
             await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+            // The employer asks for the account only after "Apply", so go there right away.
+            if (input.signIn) page = await formTool.openForm(page).catch(() => page);
             const headless = this.take(input.applicationId);
             await headless?.close();
             await this.hold(input.applicationId, input.userId, { context, page, live: true, close: () => browser.close() });
@@ -91,6 +98,23 @@ class ApplyService {
             await browser.close();
             throw error;
         }
+    }
+
+    /**
+     * Whether JobPilot itself is signed in at the employer's site. A window that
+     * the candidate has just used is checked, and its session kept at once.
+     */
+    async isSignedIn(input: { userId: string; applicationId: string; jobUrl: string }): Promise<boolean> {
+        const held = this.held.get(input.applicationId);
+        const page = held?.live ? held.context.pages().at(-1) : undefined;
+        if (!held || !page) return browserSessions.isSignedIn(input.userId, input.jobUrl);
+        await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
+        // A page that has not appeared yet proves nothing, so it does not count as signed in.
+        const visible = await waitForContent(page);
+        const { fields } = await findFormRoot(page);
+        const signedIn = visible && !(await detectHumanVerification(page)).detected && !(await isSignedOut(page, fields.length));
+        await browserSessions.save(input.userId, input.jobUrl, held.context, signedIn);
+        return signedIn;
     }
 
     canOpenLiveBrowser(): boolean {
