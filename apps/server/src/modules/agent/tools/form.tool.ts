@@ -6,7 +6,7 @@ import { AnswerResolver, type AnswerSource } from "../../browser/form/answer-res
 import { fillField, UnfillableFieldError } from "../../browser/form/field-filler.js";
 import { findFormRoot, scanFields, type FormField, type FormPage } from "../../browser/form/form-scanner.js";
 import {
-    detectHumanVerification, detectSignIn, findButton, isPostingClosed, OTP_SELECTOR, type HumanVerification,
+    asksForPassword, detectHumanVerification, detectSignIn, findButton, isPostingClosed, OTP_SELECTOR, waitForContent, type HumanVerification,
 } from "../../browser/form/page-state.js";
 import submissionVerificationTool from "./submission-verification.tool.js";
 
@@ -92,9 +92,11 @@ class FormTool {
             await this.settle(active);
             await this.dismissInterstitials(active);
             const { fields } = await findFormRoot(active);
-            if (fields.length >= 2 || (await detectSignIn(active, fields.length)) || (await detectHumanVerification(active)).detected) break;
+            if (fields.length >= 2 || (await detectHumanVerification(active)).detected) break;
             const apply = await findButton(active, "apply");
             if (!apply) break;
+            // A "Sign in" link in the header of a job page does not stand in the way.
+            if (await asksForPassword(active)) break;
             const popup = active.context().waitForEvent("page", { timeout: 2_500 }).catch(() => null);
             await apply.click({ timeout: 5_000 }).catch(() => {});
             active = (await popup) ?? active;
@@ -104,6 +106,7 @@ class FormTool {
 
     private async settle(page: Page): Promise<void> {
         await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
+        await waitForContent(page);
         await page.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
     }
 

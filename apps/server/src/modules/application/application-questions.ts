@@ -35,7 +35,7 @@ export function questionsFor(kind: StopKind, reason: string, result?: ATSExecuti
         return [{ selector: "one_time_code", label: "Email verification code", type: "email_verification", required: false, hint: "Open the link that the employer sent you, or enter the code from that email." }];
     }
     if (kind === "sign_in") {
-        return [{ selector: "sign_in", label: reason, type: "sign_in", required: true, hint: "Open the employer's page from here, sign in or create your account, then continue. JobPilot never sees or fills in your password." }];
+        return [{ selector: "sign_in", label: reason, type: "sign_in", required: true, hint: "Open the employer's page from here and sign in or create your account in that window. Leave it open and continue here. Signing in with your usual browser does not reach JobPilot. JobPilot never sees or fills in your password." }];
     }
     if (kind === "challenge") {
         return [{ selector: "security-challenge", label: reason, type: "captcha", required: true, hint: "Open the employer's page from here, complete the check, then continue." }];

@@ -10,6 +10,7 @@ import {
   ArrowRight,
   RefreshCw,
   Key,
+  KeyRound,
   HelpCircle,
 } from "lucide-react";
 
@@ -50,12 +51,16 @@ export function InterventionsHub({
     (app) =>
       app.status === "WAITING_FOR_USER" ||
       app.status === "NEEDS_INTERVENTION" ||
+      app.status === "NEEDS_SIGN_IN" ||
       app.status === "VERIFICATION_PENDING" ||
       (Array.isArray(app.humanActions) && app.humanActions.some((h: any) => h.status === "PENDING" || h.status === "WAITING_FOR_USER"))
   );
 
   const classifyIntervention = (app: any): { type: string; label: string; color: string; icon: any } => {
     const reason = (app.failureReason || app.reason || app.humanActions?.[0]?.title || "").toLowerCase();
+    if (app.status === "NEEDS_SIGN_IN") {
+      return { type: "SIGN_IN", label: "Sign in first", color: "bg-[#0071E3]/10 text-[#0071E3] border-[#0071E3]/25", icon: KeyRound };
+    }
     if (reason.includes("captcha") || reason.includes("cloudflare") || reason.includes("turnstile") || reason.includes("security")) {
       return {
         type: "CAPTCHA",
@@ -156,6 +161,7 @@ export function InterventionsHub({
       <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
         {[
           { key: "ALL", label: `All Interventions (${waitingApps.length})` },
+          { key: "SIGN_IN", label: `Sign In First (${waitingApps.filter((a) => classifyIntervention(a).type === "SIGN_IN").length})` },
           { key: "CAPTCHA", label: "Security & CAPTCHAs" },
           { key: "QUESTIONS", label: "Custom Questions" },
           { key: "2FA", label: "2FA & Passcodes" },

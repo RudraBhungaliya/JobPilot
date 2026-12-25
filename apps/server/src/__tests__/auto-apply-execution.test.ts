@@ -295,6 +295,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
         const origWaitForSlot = atsRateLimiter.waitForSlot;
         const origTryApi = applyAdapterRegistry.tryApiApply;
         const origApplyAdapter = applyService.applyWithAdapter;
+        const signedIn = t.mock.method(applyService, "isSignedIn", async () => true);
         const origCreateAction = humanActionService.createAction;
         const origMarkWaiting = applicationQueueService.markWaitingForUser;
 
@@ -364,6 +365,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
             assert.equal(hitlActionCreated, true, "HumanAction must be created for CAPTCHA");
             assert.ok(pausedQueueReason.includes("Cloudflare Turnstile"), "Reason must identify security challenge");
         } finally {
+            signedIn.mock.restore();
             (prisma as any).application.findUnique = origFindUnique;
             (prisma as any).application.findFirst = origFindFirst;
             ApplicationStateMachine.transition = origTransition;

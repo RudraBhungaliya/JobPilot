@@ -51,7 +51,7 @@ export interface QuestionAnswer {
   id: string;
   label: string;
   field: string;
-  type: "text" | "textarea" | "select" | "boolean";
+  type: "text" | "textarea" | "select" | "boolean" | "sign_in";
   aiProposedValue: string;
   userEditedValue?: string;
   confidence: number;
