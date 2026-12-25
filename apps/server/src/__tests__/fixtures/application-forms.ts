@@ -86,6 +86,16 @@ const PAGES: Record<string, string> = {
     "/code": page(`<div id="app"><label>Code <input autocomplete="one-time-code" name="otp"></label><button onclick="check()">Verify</button></div>
         <script>window.expected = String(Math.floor(100000 + Math.random() * 900000)); fetch('/code-sent', { method: 'POST', body: JSON.stringify({ code: [expected] }) });
         window.check = () => { if (document.querySelector('input').value === expected) location.href = '/simple'; };</script>`),
+    // Its own address, and it stays a sign-in page for someone who is signed in already.
+    "/portal-login": page(`<form onsubmit="event.preventDefault(); document.cookie = 'portal=SESSION; path=/'; localStorage.setItem('portal', 'SESSION'); location.href = '/portal-home'">
+        <label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>`),
+    // The last page has no fields, and its button is called "Apply now".
+    "/apply-last": page(`<div id="app"><form><label>First name * <input name="first" required></label><label>Email * <input name="email" required></label></form><button onclick="last()">Next</button></div>
+        <script>const app = document.getElementById('app'); window.last = () => { const first = document.querySelector('[name=first]').value; app.innerHTML = '<p>Almost done</p><button>Apply now</button>';
+        app.querySelector('button').onclick = async () => { await fetch('/submit/apply-last', { method: 'POST', body: JSON.stringify({ first: [first] }) }); app.innerHTML = '<p>Your application has been submitted.</p>'; }; };</script>`),
+    "/portal-home": page("<h1>Welcome back</h1><p>Your profile</p>"),
+    "/gated": simple(`${send("/gated")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
+    "/gated-later": page('<form><label>First name * <input name="first" required></label><label>Email * <input name="email" required></label></form><button onclick="location.href = \'/gated\'">Next</button>'),
     "/closed": page("<h1>This job is no longer available</h1>"),
     "/otp": page(`<label>Code <input autocomplete="one-time-code" name="otp"></label><button onclick="if (document.querySelector('input').value === '482913') location.href = '/simple'">Verify</button>`),
 };
@@ -93,6 +103,7 @@ const PAGES: Record<string, string> = {
 /** A stand-in for employers' sites, so that tests never contact a real one. */
 export async function startForms() {
     const submissions: Submission[] = [];
+    let session = 1;
     const server = http.createServer((request, response) => {
         const path = request.url!.split("?")[0]!;
         if (request.method === "POST") {
@@ -109,10 +120,15 @@ export async function startForms() {
             response.end(PAGES["/login"]!.replace("<form>", `<form onsubmit="event.preventDefault(); document.cookie = 'signed_in=1; path=/'; location.reload()">`));
             return;
         }
+        if (path === "/gated" && !(request.headers.cookie ?? "").includes(`portal=portal-session-${session}`)) {
+            response.writeHead(302, { Location: "/portal-login" });
+            response.end();
+            return;
+        }
         response.writeHead(PAGES[path] ? 200 : 404, { "Content-Type": "text/html; charset=utf-8" });
-        response.end(PAGES[path] ?? "");
+        response.end((PAGES[path] ?? "").replaceAll("SESSION", `portal-session-${session}`));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    return { url, submissions, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+    return { url, submissions, expireSessions: () => { session++; }, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }

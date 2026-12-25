@@ -86,12 +86,12 @@ class ApplicationController {
 
         return res.status(200).json({
             success: true,
-            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId) },
+            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId, application.jobUrl) },
         });
     }
 
     /** Where the application stopped and what the candidate can do about it. */
-    private async describeCheckpoint(applicationId: string, userId: string) {
+    private async describeCheckpoint(applicationId: string, userId: string, jobUrl?: string) {
         const { default: humanActionService } = await import("../human-action/human-action.service.js");
         const [checkpoint, [pending]] = await Promise.all([
             checkpoints.load(applicationId),
@@ -106,6 +106,7 @@ class ApplicationController {
             pausedAt: checkpoint?.pausedAt ?? null,
             answers: checkpoint?.answers ?? {},
             questions: pending?.questions ?? [],
+            signIn: checkpoint?.kind === "sign_in" && jobUrl ? await applyService.describeSignIn({ userId, applicationId, jobUrl }) : null,
             // Before the form is opened there is nothing to show in a window.
             liveBrowserAvailable: checkpoint !== null && applyService.canOpenLiveBrowser(),
         };
