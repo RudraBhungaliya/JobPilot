@@ -836,6 +836,8 @@ model JobSearchLoop {
   autoApplyEnabled      Boolean @default(false)
   dailyApplicationLimit Int     @default(10)
   dailyDiscoveryLimit   Int     @default(50)
+  /// The match score a job needs before this loop may queue it.
+  minimumMatchScore     Int     @default(70)
   priorityStrategy      String  @default("RELEVANCE")
 
   appliedCount    Int       @default(0)

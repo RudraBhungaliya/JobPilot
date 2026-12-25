@@ -14,6 +14,7 @@ export interface CreateLoopDTO {
   autoApplyEnabled?: boolean;
   dailyApplicationLimit?: number;
   dailyDiscoveryLimit?: number;
+  minimumMatchScore?: number;
   priorityStrategy?: string;
   resumeId?: string;
 }

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
 import jobGate, { JobNotEligibleError } from "../modules/matching/job-gate.service.js";
@@ -79,6 +80,45 @@ test("Only real, suitable jobs reach the queue", async (t) => {
         await refused((await create({ title: "Staff Software Engineer" })).id, "NOT_SUITABLE");
         await refused((await create({ description: "React, Kubernetes, Terraform, Kafka, Scala, Spark, Hadoop, Azure and Jenkins." })).id, "LOW_MATCH");
         assert.equal(await prisma.applicationQueue.count({ where: { userId } }), 0);
+    });
+
+    await t.test("a job that was applied to is never queued again, under either of its addresses", async () => {
+        for (const status of ["SUBMITTED", "APPLIED", "REJECTED"] as const) {
+            const sent = await create({}, status);
+            await refused(sent.id, "ALREADY_APPLIED");
+        }
+        const key = `greenhouse:applied-${Date.now()}`;
+        await prisma.jobBoard.create({ data: { key, source: "greenhouse", company: "Example" } });
+        const url = `https://boards.greenhouse.io/example/jobs/7${Date.now()}`;
+        await prisma.jobOpening.create({ data: { boardKey: key, source: "greenhouse", externalId: url, title: "Software Engineer", company: "Example", location: "Pune, India", allLocations: "Pune, India", url, applyUrl: `${url}?apply=1`, description: "TypeScript", lastSeenAt: new Date() } });
+        await create({ url: `${url}?apply=1` }, "APPLIED");
+        await refused((await create({ url })).id, "ALREADY_APPLIED");
+        await prisma.jobBoard.delete({ where: { key } });
+    });
+
+    await t.test("a loop can ask for a higher score than the general minimum, but not a lower one", async () => {
+        const { id } = await create();
+        await assert.rejects(applicationQueueService.enqueue({ applicationId: id, userId, minimumScore: 101 }), /At least 101% is needed/);
+        const weak = await create({ description: "React, Kubernetes, Terraform, Kafka, Scala, Spark, Hadoop, Azure and Jenkins." });
+        await assert.rejects(applicationQueueService.enqueue({ applicationId: weak.id, userId, minimumScore: 1 }), /At least 70% is needed/);
+    });
+
+    await t.test("a starting server releases locks of stopped processes only", async () => {
+        const ids: string[] = [];
+        for (let i = 0; i < 4; i++) { const { id } = await create(); await enqueue(id); ids.push(id); }
+        const stopped = spawnSync(process.execPath, ["-e", ""]).pid;
+        const owners = [`worker-${stopped}-abc`, `worker-${process.ppid}-abc`, `direct-${stopped}`, "another-machine"];
+        for (const [i, id] of ids.entries()) await prisma.applicationQueue.update({ where: { applicationId: id }, data: { status: "PROCESSING", lockedAt: new Date(), lockedBy: owners[i]! } });
+        await applicationQueueService.releaseAbandonedLocks();
+        const states = await Promise.all(ids.map(async (id) => (await read(id)).queueRecord?.status));
+        assert.deepEqual(states, ["QUEUED", "PROCESSING", "QUEUED", "PROCESSING"]);
+    });
+
+    await t.test("two workers never get the same application", async () => {
+        const { id } = await create();
+        await enqueue(id);
+        const claims = await Promise.all(Array.from({ length: 6 }, (_, i) => applicationQueueService.claim(id, `worker-${i}`)));
+        assert.equal(claims.filter(Boolean).length, 1);
     });
 
     await t.test("the daily limit covers every way into the queue", async () => {

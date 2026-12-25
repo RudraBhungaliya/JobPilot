@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import loopService from "../modules/loop/loop.service.js";
 import loopExecutionEngine from "../modules/loop/loop-execution.engine.js";
 import { prisma } from "@jobpilot/database";
@@ -23,7 +24,7 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
       create: { id: userIdB, email: "bob@test.ai", password: "hash", role: "USER" },
     });
     await prisma.resume.create({
-      data: { userId: userIdA, title: "Resume", originalName: "resume.pdf", fileUrl: "/resumes/alice.pdf", status: "READY", extractedText: "Backend engineer" },
+      data: { userId: userIdA, title: "Resume", originalName: "resume.pdf", fileUrl: fileURLToPath(import.meta.url), status: "READY", extractedText: "Backend engineer" },
     });
   });
 
@@ -39,7 +40,11 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
 
   await t.test("0. A loop needs a real resume", async () => {
     await assert.rejects(loopService.createLoop(userIdB, { name: "No resume", targetJobTitles: ["Engineer"] } as any), /Upload a resume/);
-    assert.equal(await prisma.resume.count({ where: { userId: userIdB } }), 0);
+    // A row that points to no file is not a resume that an employer could receive.
+    for (const fileUrl of ["/resumes/default.pdf", "https://example.com/resume.pdf"]) {
+      await prisma.resume.create({ data: { userId: userIdB, title: "Resume", originalName: "resume.pdf", fileUrl, status: "READY" } });
+    }
+    await assert.rejects(loopService.createLoop(userIdB, { name: "No file", targetJobTitles: ["Engineer"] } as any), /Upload a resume/);
   });
 
   await t.test("1. Create: Search loop created with target parameters and persisted in PostgreSQL", async () => {
@@ -70,6 +75,11 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
 
     assert.equal(updated.name, "Alice Updated Staff Engineer Campaign");
     assert.equal(updated.dailyDiscoveryLimit, 5);
+    assert.equal(updated.minimumMatchScore, 70);
+    const limits = await loopService.updateLoop(userIdA, createdLoop.id, { dailyApplicationLimit: 500, minimumMatchScore: 5 });
+    assert.equal(limits.dailyApplicationLimit, 10, "A loop cannot exceed the general daily limit");
+    assert.equal(limits.minimumMatchScore, 70, "Nor go below the general minimum score");
+    await loopService.updateLoop(userIdA, createdLoop.id, { dailyApplicationLimit: 2 });
     console.log("    ✓ Loop edited successfully (name and daily discovery limit)");
   });
 
@@ -220,6 +230,28 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
     } finally {
       liveAtsService.searchAll = origSearchAll;
     }
+  });
+
+  await t.test("5b. A renamed loop keeps its jobs, and its numbers come from real applications", async () => {
+    const jobs = await prisma.job.findMany({ where: { userId: userIdA } });
+    const resume = await prisma.resume.findFirstOrThrow({ where: { userId: userIdA } });
+    await prisma.application.create({ data: { userId: userIdA, jobId: jobs[0]!.id, resumeId: resume.id, status: "WAITING_FOR_USER" } });
+    await prisma.application.create({ data: { userId: userIdA, jobId: jobs[1]!.id, resumeId: resume.id, status: "APPLIED" } });
+    await loopService.updateLoop(userIdA, createdLoop.id, { name: "Renamed" });
+    const [loop] = await loopService.getLoops(userIdA);
+    assert.equal(loop!.realtimeStats.waitingUserCount, 1);
+    assert.equal(loop!.realtimeStats.appliedCount, 1);
+  });
+
+  await t.test("5c. A failed search is tried again within the hour", async (sub) => {
+    sub.mock.method(liveAtsService, "searchAll", async () => { throw new Error("network"); });
+    await assert.rejects(loopService.runLoop(userIdA, createdLoop.id, { syncPipeline: false }));
+    const failed = await prisma.jobSearchLoop.findUniqueOrThrow({ where: { id: createdLoop.id } });
+    assert.equal(failed.status, "ERROR");
+    assert.ok(failed.nextRunAt!.getTime() - Date.now() <= 60 * 60 * 1000);
+    await prisma.jobSearchLoop.update({ where: { id: createdLoop.id }, data: { nextRunAt: new Date(0) } });
+    const due = await loopExecutionEngine.executeDueLoops();
+    assert.ok(due.some((result) => result.loopId === createdLoop.id));
   });
 
   await t.test("6. Delete: Search loop deleted and removed from PostgreSQL", async () => {

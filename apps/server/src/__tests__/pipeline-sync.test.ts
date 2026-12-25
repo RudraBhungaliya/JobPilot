@@ -317,7 +317,7 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
       autoApplyEnabled: true,
       resumeId,
       appliedCount: 0,
-      resume: { id: resumeId },
+      resume: { id: resumeId, fileUrl: import.meta.filename },
     };
 
     (prisma.jobSearchLoop as any).findFirst = async () => fakeLoop;
@@ -357,7 +357,7 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     t.mock.method(jobGate, "evaluate", async (_user: string, job: { url: string }) =>
       (refusals[job.url] ? { eligible: false, code: refusals[job.url], message: "Refused" } : { eligible: true, scorecard: { matchScore: 90 } }) as never);
     (prisma.jobSearchLoop as any).findFirst = async () => ({
-      id: "loop-150", userId, name: "Loop-Campaign-1", dailyApplicationLimit: 10, autoApplyEnabled: true, resumeId, appliedCount: 0, resume: { id: resumeId },
+      id: "loop-150", userId, name: "Loop-Campaign-1", dailyApplicationLimit: 10, autoApplyEnabled: true, resumeId, appliedCount: 0, resume: { id: resumeId, fileUrl: import.meta.filename },
     });
 
     const summary = await syncService.syncLoop("loop-150", userId);
@@ -378,12 +378,14 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
     assert.equal(mockApplications.has(`${userId}:job-2`), true);
   });
 
-  await suite.test("4c. a search does not bring back a removed application", async () => {
-    mockApplications.clear();
-    mockApplications.set(`${userId}:job-1`, { id: "app-removed", userId, jobId: "job-1", status: "ARCHIVED", createdAt: new Date() });
-    const result = await syncService.syncJobToApplication({ userId, jobId: "job-1", loopId: "loop-1", resumeId, autoApply: true });
-    assert.equal(result.status, "ARCHIVED");
-    assert.equal(result.queued, false);
+  await suite.test("4c. a search leaves applications alone that were removed, sent, or wait for the candidate", async () => {
+    for (const status of ["ARCHIVED", "WITHDRAWN", "FAILED", "WAITING_FOR_USER", "RETRYING", "APPLIED", "INTERVIEW"]) {
+      mockApplications.clear();
+      mockApplications.set(`${userId}:job-1`, { id: "app-existing", userId, jobId: "job-1", status, createdAt: new Date() });
+      const result = await syncService.syncJobToApplication({ userId, jobId: "job-1", loopId: "loop-1", resumeId, autoApply: true });
+      assert.equal(result.status, status);
+      assert.equal(result.queued, false, status);
+    }
   });
 
   await suite.test("5. syncLoop keeps all jobs at SAVED when autoApplyEnabled is false", async () => {
@@ -399,7 +401,7 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
       autoApplyEnabled: false, // Auto-apply disabled
       resumeId,
       appliedCount: 0,
-      resume: { id: resumeId },
+      resume: { id: resumeId, fileUrl: import.meta.filename },
     };
 
     (prisma.jobSearchLoop as any).findFirst = async () => disabledLoop;
@@ -494,7 +496,7 @@ test("Application Pipeline Sync Module Suite", async (suite) => {
       autoApplyEnabled: true,
       resumeId,
       appliedCount: 0,
-      resume: { id: resumeId },
+      resume: { id: resumeId, fileUrl: import.meta.filename },
     };
 
     (prisma.jobSearchLoop as any).findFirst = async () => fakeLoop;
