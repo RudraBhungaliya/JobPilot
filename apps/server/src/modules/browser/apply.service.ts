@@ -3,7 +3,7 @@ import browserPool from "./browser.manager.js";
 import browserSessions from "./browser-session.service.js";
 import { getEnv } from "../../config/env.js";
 import { findFormRoot } from "./form/form-scanner.js";
-import { detectHumanVerification, isSignedOut, waitForContent } from "./form/page-state.js";
+import { readSignInState, type SignInState } from "./form/page-state.js";
 import formTool from "../agent/tools/form.tool.js";
 import logger from "../../core/logger/logger.js";
 import atsAdapterFactory from "../ats/adapters/adapter.factory.js";
@@ -14,6 +14,7 @@ interface OpenPage {
     page: Page;
     /** A visible window that the candidate is using. */
     live: boolean;
+    openedAt: Date;
     close: () => Promise<void>;
 }
 
@@ -22,9 +23,13 @@ interface HeldPage extends OpenPage {
     timer: NodeJS.Timeout;
 }
 
-/** A one-time code belongs to the page that asked for it, so that page stays open. */
-const HOLD_FOR_CODE_MS = 10 * 60_000;
+/** A one-time code belongs to the page that asked for it, and an approval to the form that was filled in, so that page stays open. */
+const HOLD_PAGE_MS = 10 * 60_000;
 const HOLD_LIVE_MS = 30 * 60_000;
+const SIGN_IN_POLL_MS = 1_000;
+
+/** "careers.example.com" and "login.example.com" belong to the same site. */
+const siteOf = (url: string) => new URL(url).hostname.split(".").slice(-2).join(".");
 
 export class LiveBrowserUnavailableError extends Error {}
 
@@ -40,11 +45,13 @@ class ApplyService {
         try {
             const result = await adapter.execute(open.page, { ...context, pageIsOpen: reused !== null });
             const waiting = result.status === "WAITING_FOR_USER";
-            hold = waiting && (open.live || /2FA_OTP|EMAIL_VERIFICATION/.test(result.verificationType ?? ""));
+            hold = waiting && (open.live || /2FA_OTP|EMAIL_VERIFICATION|SUBMISSION_APPROVAL/.test(result.verificationType ?? ""));
             // A filled field behind the sign-in shows that the session has an account.
-            const signedIn = result.stop === "sign_in" ? false : reused?.live || (result.metadata?.filledCount ?? 0) > 0 ? true : undefined;
-            await browserSessions.save(context.userId, context.url, open.context, signedIn)
-                .catch((error) => logger.warn("Browser session could not be saved", { error: String(error).slice(0, 200) }));
+            const saved = result.stop === "sign_in"
+                ? browserSessions.invalidate(context.userId, context.url, open.live ? new Date() : open.openedAt)
+                : browserSessions.save(context.userId, context.url, open.context, (result.metadata?.filledCount ?? 0) > 0 ? true : undefined);
+            await saved
+                .catch((error) => logger.warn("Browser session could not be updated", { error: String(error).slice(0, 200) }));
             return result;
         } catch (error) {
             hold = open.live;
@@ -56,12 +63,13 @@ class ApplyService {
     }
 
     private async openPage(userId: string, jobUrl: string): Promise<OpenPage> {
+        const openedAt = new Date();
         const acquired = await browserPool.acquire();
         try {
             const state = await browserSessions.load(userId, jobUrl);
             if (state) await acquired.context.setStorageState(state);
             const page = await acquired.context.newPage();
-            return { context: acquired.context, page, live: false, close: () => acquired.release() };
+            return { context: acquired.context, page, live: false, openedAt, close: () => acquired.release() };
         } catch (error) {
             await acquired.release();
             throw error;
@@ -77,11 +85,17 @@ class ApplyService {
         if (!this.canOpenLiveBrowser()) throw new LiveBrowserUnavailableError("A browser window can only be opened when JobPilot runs on your own computer.");
         const existing = this.held.get(input.applicationId);
         if (existing?.live) {
-            await existing.page.bringToFront();
-            return;
+            const current = existing.context.pages().at(-1);
+            if (current) {
+                await current.bringToFront();
+                return;
+            }
+            // On a Mac the browser keeps running after its last window is closed.
+            this.take(input.applicationId);
         }
         const { chromium } = await import("playwright");
         const browser = await chromium.launch({ headless: getEnv().NODE_ENV === "test" });
+        const openedAt = new Date();
         try {
             const context = await browser.newContext({ storageState: await browserSessions.load(input.userId, input.jobUrl) ?? undefined, viewport: null });
             let page = await context.newPage();
@@ -90,14 +104,59 @@ class ApplyService {
             if (input.signIn) page = await formTool.openForm(page).catch(() => page);
             const headless = this.take(input.applicationId);
             await headless?.close();
-            await this.hold(input.applicationId, input.userId, { context, page, live: true, close: () => browser.close() });
+            await this.hold(input.applicationId, input.userId, { context, page, live: true, openedAt, close: () => browser.close() });
             browser.on("disconnected", () => {
                 if (this.held.get(input.applicationId)?.context === context) this.take(input.applicationId);
             });
+            if (input.signIn) this.watchSignIn(input, context, await this.readState(page).catch(() => "unknown" as const) === "signed_out");
         } catch (error) {
             await browser.close();
             throw error;
         }
+    }
+
+    /**
+     * Keeps the session as soon as the candidate has signed in, so that it is
+     * not lost when they close the window before continuing in JobPilot. The
+     * application itself waits for the candidate to continue it.
+     */
+    private watchSignIn(input: { userId: string; applicationId: string; jobUrl: string }, context: BrowserContext, wasSignedOut: boolean): void {
+        const isOpen = () => this.held.get(input.applicationId)?.context === context;
+        const check = async (): Promise<boolean> => {
+            const page = context.pages().at(-1);
+            if (!page) {
+                this.take(input.applicationId);
+                return true;
+            }
+            const state = await this.readState(page);
+            if (state === "signed_out") wasSignedOut = true;
+            // Halfway through a single sign-on the page belongs to another site.
+            if (state !== "signed_in" || !wasSignedOut || siteOf(page.url()) !== siteOf(input.jobUrl) || !isOpen()) return false;
+            await browserSessions.save(input.userId, input.jobUrl, context, true);
+            return true;
+        };
+        const next = () => {
+            setTimeout(() => {
+                if (!isOpen()) return;
+                // The page may be navigating; look again.
+                void check().catch(() => false).then((done) => { if (!done) next(); });
+            }, SIGN_IN_POLL_MS).unref();
+        };
+        next();
+    }
+
+    private readState(page: Page): Promise<SignInState> {
+        return readSignInState(page, async () => (await findFormRoot(page)).fields.length);
+    }
+
+    /** What the candidate is told about the sign-in. Never contains the session itself. */
+    async describeSignIn(input: { userId: string; applicationId: string; jobUrl: string }): Promise<{ domain: string; windowOpen: boolean; signedIn: boolean }> {
+        const held = this.held.get(input.applicationId);
+        return {
+            domain: new URL(input.jobUrl).hostname.replace(/^www\./, ""),
+            windowOpen: held?.live === true && held.context.pages().length > 0,
+            signedIn: await browserSessions.isSignedIn(input.userId, input.jobUrl),
+        };
     }
 
     /**
@@ -109,12 +168,10 @@ class ApplyService {
         const page = held?.live ? held.context.pages().at(-1) : undefined;
         if (!held || !page) return browserSessions.isSignedIn(input.userId, input.jobUrl);
         await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
-        // A page that has not appeared yet proves nothing, so it does not count as signed in.
-        const visible = await waitForContent(page);
-        const { fields } = await findFormRoot(page);
-        const signedIn = visible && !(await detectHumanVerification(page)).detected && !(await isSignedOut(page, fields.length));
-        await browserSessions.save(input.userId, input.jobUrl, held.context, signedIn);
-        return signedIn;
+        const state = await this.readState(page);
+        if (state === "signed_in") await browserSessions.save(input.userId, input.jobUrl, held.context, true);
+        if (state === "signed_out") await browserSessions.invalidate(input.userId, input.jobUrl, new Date());
+        return state === "signed_in";
     }
 
     canOpenLiveBrowser(): boolean {
@@ -149,7 +206,7 @@ class ApplyService {
         const timer = setTimeout(() => {
             const expired = this.take(applicationId);
             void expired?.close().catch(() => {});
-        }, open.live ? HOLD_LIVE_MS : HOLD_FOR_CODE_MS);
+        }, open.live ? HOLD_LIVE_MS : HOLD_PAGE_MS);
         timer.unref();
         this.held.set(applicationId, { ...open, userId, timer });
     }

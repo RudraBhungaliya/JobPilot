@@ -9,11 +9,14 @@ import formTool, { type CompleteApplicationOptions } from "../modules/agent/tool
 import autoFillNode from "../modules/agent/nodes/auto-fill.node.js";
 import type { AgentStateType } from "../modules/agent/graph/state.js";
 import applicationSubmitService from "../modules/application/application-submit.service.js";
+import applyAdapterRegistry from "../modules/application/adapters/apply-adapter.registry.js";
+import applicationController from "../modules/application/application.controller.js";
 import applicationService from "../modules/application/application.service.js";
-import autoApplyService from "../modules/application/auto-apply.service.js";
+import autoApplyService, { needsAccount } from "../modules/application/auto-apply.service.js";
 import checkpoints from "../modules/application/application-checkpoint.service.js";
 import tailoringService from "../modules/ai/tailoring.service.js";
 import applyService from "../modules/browser/apply.service.js";
+import browserSessions from "../modules/browser/browser-session.service.js";
 import browserPool from "../modules/browser/browser.manager.js";
 import emailService from "../modules/notification/email.service.js";
 import humanActionService from "../modules/human-action/human-action.service.js";
@@ -154,6 +157,56 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
         assert.equal((await read(await start("/members"))).status, "APPLIED", "the next application does not ask again");
     });
 
+    await t.test("the form is filled in first, and only the approved answers are sent", async () => {
+        process.env.REQUIRE_SUBMISSION_APPROVAL = "true";
+        const api = t.mock.method(applyAdapterRegistry, "tryApiApply");
+        const ask = async (id: string) => (await pending(id)).questions as any;
+        try {
+            const id = await start("/job");
+            const inOrder = ["Asha", "asha@example.com", "Blue", "+91 98765 43210", "Pune"];
+            const shown = async () => (await ask(id))[0].review.map((item: any) => item.value);
+            assert.equal((await read(id)).checkpoint?.kind, "approval");
+            assert.equal(forms.submissions.length, 0, "filled in, but not sent");
+            assert.deepEqual(await shown(), inOrder);
+            assert.equal(applyService.isHeld(id), true, "the filled-in page stays open");
+
+            await act(id, { checkpoint: "RESOLVED" });
+            assert.equal((await read(id)).checkpoint?.kind, "approval", "an unrelated answer is not an approval");
+            assert.deepEqual(await shown(), inOrder, "all pages are shown again, in the same order");
+            assert.equal(forms.submissions.length, 0);
+            assert.equal((await act(id, { submission_approval: "true" })).status, "APPLIED");
+            assert.equal(forms.submissions.length, 1);
+            assert.deepEqual(forms.submissions[0]!.fields.badge, ["Blue"]);
+
+            const later = await start("/simple?later");
+            assert.equal((await ask(later))[0].type, "approval");
+            await applyService.closeHeld();
+            assert.equal((await act(later, { submission_approval: "true" })).status, "APPLIED", "a page that timed out is filled in again");
+            assert.equal(forms.submissions.length, 2);
+
+            const changed = await start("/simple?changed");
+            await applyService.closeHeld();
+            const { answers } = (await checkpoints.load(changed))!;
+            const label = Object.keys(answers).find((key) => /first/i.test(key))!;
+            await prisma.applicationCheckpoint.update({ where: { applicationId: changed }, data: { answers: { ...answers, [label]: "Usha" } } });
+            await act(changed, { submission_approval: "true" });
+            assert.equal((await read(changed)).checkpoint?.kind, "approval", "other answers need another approval");
+            assert.equal(forms.submissions.length, 2);
+            assert.equal((await act(changed, { submission_approval: "true" })).status, "APPLIED");
+            assert.deepEqual(forms.submissions.at(-1)!.fields.first, ["Usha"]);
+
+            const last = await start("/apply-last");
+            assert.equal((await read(last)).checkpoint?.kind, "approval", "\"Apply now\" on the last page sends it");
+            assert.equal(forms.submissions.length, 3);
+            assert.equal((await act(last, { submission_approval: "true" })).status, "APPLIED");
+            assert.equal(forms.submissions.length, 4);
+            assert.equal(api.mock.callCount(), 0);
+        } finally {
+            process.env.REQUIRE_SUBMISSION_APPROVAL = "false";
+            api.mock.restore();
+        }
+    });
+
     await t.test("an employer that needs an account asks for the sign-in before anything else", async () => {
         await prisma.browserSession.deleteMany({ where: { userId } });
         const provider = t.mock.method(autoApplyService, "detectAtsProvider", () => "workday");
@@ -167,6 +220,7 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
 
             await act(id, { sign_in: "done" });
             assert.equal((await read(id)).checkpoint?.kind, "sign_in", "saying so is not enough");
+            assert.equal(adapter.mock.callCount(), 0, "no form was opened yet");
 
             const url = `${forms.url}/members`;
             await applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: url, url, signIn: true });
@@ -174,8 +228,8 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
             await page.fill("[name=pw]", "only-the-candidate-knows");
             await Promise.all([page.waitForEvent("load"), page.click("button")]);
             await act(id, { sign_in: "done" });
-            assert.equal(((await pending(id)).questions as any)[0].type, "approval", "approval comes after the sign-in");
-            assert.equal(adapter.mock.callCount(), 0, "no form was opened yet");
+            assert.equal(((await pending(id)).questions as any)[0].type, "approval", "approval comes after the sign-in and the form");
+            assert.equal(forms.submissions.length, 0);
 
             assert.equal((await act(id, { submission_approval: "yes" })).status, "APPLIED");
         } finally {
@@ -183,6 +237,96 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
             provider.mock.restore();
             adapter.mock.restore();
         }
+    });
+
+    await t.test("a sign-in is kept even if the window is closed, and the application goes on by itself", async () => {
+        await prisma.browserSession.deleteMany({ where: { userId } });
+        const describe = async (id: string) => {
+            let body: any;
+            const response = { status: () => response, json: (value: unknown) => { body = value; } } as any;
+            await applicationController.getOne({ params: { id }, query: {}, headers: {}, user: { id: userId } } as any, response);
+            return body.data;
+        };
+        const id = await start("/gated");
+        const url = `${forms.url}/gated`;
+        const paused = await read(id);
+        assert.equal(paused.status, "WAITING_FOR_USER");
+        assert.equal(paused.checkpoint?.kind, "sign_in");
+        assert.equal(paused.checkpoint?.url, `${forms.url}/portal-login`);
+        assert.deepEqual((await describe(id)).checkpoint.signIn, { domain: "127.0.0.1", windowOpen: false, signedIn: false });
+
+        const open = () => applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: url, url: paused.checkpoint!.url, signIn: true });
+        const held = () => (applyService as any).held.get(id);
+        await open();
+        await held().page.close();
+        await open();
+        assert.equal((await describe(id)).checkpoint.signIn.windowOpen, true, "a closed window can be opened again");
+        await held().page.fill("[name=pw]", "only-the-candidate-knows");
+        await held().page.click("button");
+        const deadline = Date.now() + 15_000;
+        while (!(await browserSessions.isSignedIn(userId, url)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.equal((await read(id)).status, "WAITING_FOR_USER", "the candidate decides when it continues");
+        await held().page.close();
+
+        const shown = await describe(id);
+        assert.deepEqual(shown.checkpoint.signIn, { domain: "127.0.0.1", windowOpen: false, signedIn: true });
+        const { state } = await prisma.browserSession.findFirstOrThrow({ where: { userId } });
+        assert.ok(!JSON.stringify(shown).includes(state) && !JSON.stringify(shown).includes("portal-session"), "the session is never sent out");
+
+        const before = await prisma.applicationStatusTransition.count({ where: { applicationId: id } });
+        const done = await act(id, { sign_in: "done" });
+        assert.equal(done.status, "APPLIED", done.failureReason ?? "");
+        const steps = await prisma.applicationStatusTransition.findMany({ where: { applicationId: id }, orderBy: { createdAt: "asc" }, skip: before });
+        assert.deepEqual(steps.map((step) => step.newStatus), ["RESUMED", "SUBMITTING", "APPLIED"]);
+        assert.deepEqual(forms.submissions.at(-1)!.fields.first, ["Asha"]);
+    });
+
+    await t.test("a saved session is loaded into a new browser, cookies and local storage", async () => {
+        const opened = await (applyService as any).openPage(userId, `${forms.url}/gated`);
+        try {
+            await opened.page.goto(`${forms.url}/gated`);
+            assert.equal(new URL(opened.page.url()).pathname, "/gated");
+            assert.equal(await opened.page.evaluate("localStorage.getItem('portal')"), "portal-session-1");
+        } finally {
+            await opened.close();
+        }
+        assert.equal(await browserSessions.load("someone-else", `${forms.url}/gated`), null);
+    });
+
+    await t.test("an expired session is forgotten, and the candidate signs in again in the same window", async () => {
+        forms.expireSessions();
+        const url = `${forms.url}/gated-later`;
+        assert.equal(await browserSessions.isSignedIn(userId, url), true);
+        const id = await start("/gated-later");
+        const paused = await read(id);
+        assert.equal(paused.status, "WAITING_FOR_USER");
+        assert.equal(paused.checkpoint?.kind, "sign_in");
+        assert.equal(await prisma.browserSession.count({ where: { userId } }), 0);
+
+        await applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: url, url: paused.checkpoint!.url, signIn: true });
+        const page = (applyService as any).held.get(id).page;
+        await page.fill("[name=pw]", "only-the-candidate-knows");
+        await Promise.all([page.waitForURL("**/portal-home"), page.click("button")]);
+        const done = await act(id, { sign_in: "done" });
+        assert.equal(done.status, "APPLIED", done.failureReason ?? "");
+        assert.equal(await browserSessions.isSignedIn(userId, url), true);
+    });
+
+    await t.test("a run that started before a new sign-in does not remove it", async () => {
+        const url = `${forms.url}/gated`;
+        await browserSessions.invalidate(userId, url, new Date(Date.now() - 60_000));
+        assert.equal(await browserSessions.isSignedIn(userId, url), true);
+        await browserSessions.invalidate(userId, url, new Date());
+        assert.equal(await browserSessions.isSignedIn(userId, url), false);
+    });
+
+    await t.test("knows which employers need an account", () => {
+        for (const url of ["https://www.google.com/about/careers/applications/jobs/results/1", "https://www.amazon.jobs/en/jobs/1", "https://jobs.apple.com/en-in/details/1", "https://apply.careers.microsoft.com/careers/job/1"]) {
+            assert.equal(needsAccount("default", url), true, url);
+        }
+        assert.equal(needsAccount("workday", "https://acme.wd5.myworkdayjobs.com/job/1"), true);
+        assert.equal(needsAccount("greenhouse", "https://boards.greenhouse.io/acme/jobs/1"), false);
+        assert.equal(needsAccount("default", "https://notamazon.jobs/1"), false);
     });
 
     await t.test("another candidate does not inherit the session", async () => {

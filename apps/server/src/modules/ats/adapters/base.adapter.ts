@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import formTool, { type MissingField, type StopKind } from "../../agent/tools/form.tool.js";
 import { findFormRoot } from "../../browser/form/form-scanner.js";
-import { detectSignIn } from "../../browser/form/page-state.js";
+import { detectHumanVerification, detectSignIn, findButton, waitForContent } from "../../browser/form/page-state.js";
 import checkpoints from "../../application/application-checkpoint.service.js";
 
 export interface ATSExecutionContext {
@@ -20,6 +20,8 @@ export interface ATSExecutionContext {
     candidateProfile?: any;
     /** The page is already where the application stopped. */
     pageIsOpen?: boolean;
+    /** Whether the candidate approved sending these answers. Left out when no approval is needed. */
+    isApproved?: (answers: Record<string, string>) => boolean;
 }
 
 export interface ATSExecutionResult {
@@ -31,6 +33,8 @@ export interface ATSExecutionResult {
     verificationType?: string;
     failureReason?: string;
     missingFields?: MissingField[];
+    /** Everything in the form, for the candidate to check. */
+    review?: Array<{ label: string; value: string }>;
     metadata?: Record<string, any>;
 }
 
@@ -42,8 +46,9 @@ export abstract class BaseATSAdapter {
 
     async execute(page: Page, context: ATSExecutionContext): Promise<ATSExecutionResult> {
         const checkpoint = context.applicationId ? await checkpoints.load(context.applicationId) : null;
-        if (!context.pageIsOpen) {
-            const resumed = checkpoint !== null && checkpoint.url !== context.url && await this.reopen(page, checkpoint.url);
+        const ready = context.pageIsOpen && (checkpoint?.kind !== "sign_in" || await this.isAtForm(page));
+        if (!ready) {
+            const resumed = !context.pageIsOpen && checkpoint !== null && checkpoint.url !== context.url && await this.reopen(page, checkpoint.url);
             if (!resumed) {
                 const response = await page.goto(context.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
                 const status = response?.status() ?? 200;
@@ -66,6 +71,8 @@ export abstract class BaseATSAdapter {
             },
             coverLetter: context.coverLetter,
             savedAnswers: checkpoint?.answers,
+            isApproved: context.isApproved,
+            awaitedApproval: context.pageIsOpen && checkpoint?.kind === "approval",
             onProgress: async (progress) => {
                 if (!context.applicationId) return;
                 await checkpoints.saveProgress(context.applicationId, progress);
@@ -80,9 +87,12 @@ export abstract class BaseATSAdapter {
             stop: result.stop,
             confirmationId: result.confirmationId,
             requiresHumanVerification: result.humanVerification.detected || undefined,
-            verificationType: result.humanVerification.type,
+            verificationType: result.stop === "approval" ? "SUBMISSION_APPROVAL" : result.humanVerification.type,
             failureReason: result.success ? undefined : result.reason,
             missingFields: result.missingFields,
+            review: result.stop === "approval"
+                ? result.fillResults.flatMap(({ filled, label, value }) => (filled && label && value ? [{ label, value }] : []))
+                : undefined,
             metadata: { ats: this.providerName, filledCount: result.filledCount, confirmationUrl: result.confirmationUrl, reason: result.reason },
         };
     }
@@ -94,9 +104,20 @@ export abstract class BaseATSAdapter {
             if ((response?.status() ?? 200) >= 400) return false;
             await page.waitForLoadState("networkidle", { timeout: 4_000 }).catch(() => {});
             const { fields } = await findFormRoot(page);
-            return fields.length > 0 || (await detectSignIn(page, 0));
+            // A sign-in page may stay a sign-in page after signing in. The job page leads on from there.
+            return fields.length > 0 && !(await detectSignIn(page, fields.length));
         } catch {
             return false;
         }
+    }
+
+    /** After a sign-in many sites show their start page, and not the application. */
+    private async isAtForm(page: Page): Promise<boolean> {
+        await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
+        await waitForContent(page);
+        if ((await detectHumanVerification(page)).detected) return true;
+        const { root, fields } = await findFormRoot(page);
+        if (await detectSignIn(page, fields.length)) return false;
+        return fields.length >= 2 && Boolean(await findButton(root, "next") ?? await findButton(root, "submit"));
     }
 }

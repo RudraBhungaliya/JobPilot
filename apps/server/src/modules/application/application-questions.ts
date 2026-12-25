@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { StopKind } from "../agent/tools/form.tool.js";
 import type { ATSExecutionResult } from "../ats/adapters/base.adapter.js";
 import type { HumanActionQuestion } from "../human-action/human-action.types.js";
@@ -8,6 +9,12 @@ const INPUT_TYPES: Record<string, string> = {
     textarea: "textarea", contenteditable: "textarea", date: "date", month: "month", number: "number", url: "url", email: "email", tel: "tel", file: "file",
 };
 
+/** Identifies a set of answers, so that an approval covers only what the candidate saw. */
+export function fingerprintOf(answers: Record<string, string>): string {
+    const entries = Object.entries(answers).map(([label, value]) => [label, value.trim().toLowerCase()]).sort(([a], [b]) => (a! < b! ? -1 : 1));
+    return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
 /** What the candidate has to do before the application can continue. */
 export function questionsFor(kind: StopKind, reason: string, result?: ATSExecutionResult): HumanActionQuestion[] {
     if (kind === "missing_fields" && result?.missingFields?.length) {
@@ -17,6 +24,16 @@ export function questionsFor(kind: StopKind, reason: string, result?: ATSExecuti
             const label = field.label || field.name || "Unlabelled field";
             return { selector: label, label, type: /select$/.test(type) && !options?.length ? "text" : type, required: true, options: options?.length ? options.slice(0, 300) : undefined, hint };
         });
+    }
+    if (kind === "approval") {
+        return [{
+            selector: "submission_approval",
+            label: reason,
+            type: "approval",
+            required: true,
+            hint: "Nothing is sent to the employer until you approve. If an answer changes afterwards, JobPilot asks again.",
+            review: result?.review ?? [],
+        }];
     }
     if (kind === "unconfirmed") {
         return [{

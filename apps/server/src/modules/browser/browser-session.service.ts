@@ -42,6 +42,14 @@ class BrowserSessionService {
         await prisma.browserSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     }
 
+    /**
+     * Forgets a session that the employer no longer accepts. One that was saved
+     * after `openedAt` is kept: the candidate has signed in again meanwhile.
+     */
+    async invalidate(userId: string, jobUrl: string, openedAt: Date): Promise<void> {
+        await prisma.browserSession.deleteMany({ where: { userId, host: new URL(jobUrl).hostname, updatedAt: { lte: openedAt } } });
+    }
+
     async isSignedIn(userId: string, jobUrl: string): Promise<boolean> {
         const saved = await prisma.browserSession.findUnique({ where: { userId_host: { userId, host: new URL(jobUrl).hostname } } });
         return Boolean(saved?.signedInAt && saved.expiresAt > new Date());

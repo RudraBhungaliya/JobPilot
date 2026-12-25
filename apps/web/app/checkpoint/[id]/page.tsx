@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, AppWindow, ArrowLeft, CheckCircle2, ExternalLink, RefreshCw } from "lucide-react";
+import { AlertTriangle, AppWindow, ArrowLeft, CheckCircle2, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { CheckpointQuestionField, needsAnswer, type CheckpointQuestion } from "@/components/checkpoint-question";
 
 interface Checkpoint {
@@ -14,6 +14,7 @@ interface Checkpoint {
   answers: Record<string, string>;
   questions: CheckpointQuestion[];
   liveBrowserAvailable: boolean;
+  signIn: { domain: string; windowOpen: boolean; signedIn: boolean } | null;
 }
 
 interface CheckpointApplication {
@@ -98,11 +99,14 @@ export default function CheckpointPage() {
     return () => clearTimeout(first);
   }, [load]);
 
+  const signIn = application?.checkpoint?.signIn ?? null;
+  const awaitingSignIn = WAITING.includes(status) && signIn?.windowOpen === true && !signIn.signedIn;
+
   useEffect(() => {
-    if (!inProgress) return;
+    if (!inProgress && !awaitingSignIn) return;
     const timer = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(timer);
-  }, [inProgress, load]);
+  }, [inProgress, awaitingSignIn, load]);
 
   const continueWith = async (given: Record<string, string>) => {
     setBusy(true);
@@ -124,6 +128,7 @@ export default function CheckpointPage() {
     setError(null);
     try {
       setMessage((await request("/live-browser", { method: "POST" })).message);
+      await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The employer's page could not be opened.");
     } finally {
@@ -204,6 +209,24 @@ export default function CheckpointPage() {
               </p>
             </div>
 
+            {signIn && (
+              <div className="flex items-center gap-3 rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] px-4 py-3" role="status">
+                {signIn.signedIn
+                  ? <CheckCircle2 className="h-5 w-5 shrink-0 text-[#248A3D]" aria-hidden />
+                  : <KeyRound className="h-5 w-5 shrink-0 text-[#0071E3]" aria-hidden />}
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{signIn.domain}</p>
+                  <p className="text-xs text-[#6E6E73]">
+                    {signIn.signedIn
+                      ? "You are signed in. JobPilot can continue."
+                      : signIn.windowOpen
+                        ? "The sign-in window is open. Waiting for you to sign in."
+                        : "Not signed in yet."}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {questions.map((question) => (
               <CheckpointQuestionField
                 key={question.selector}
@@ -211,6 +234,17 @@ export default function CheckpointPage() {
                 value={answers[question.selector] ?? ""}
                 onChange={(value) => setAnswers((current) => ({ ...current, [question.selector]: value }))}
               />
+            ))}
+
+            {questions.map((question) => question.review && question.review.length > 0 && (
+              <dl key={`${question.selector}-review`} aria-label="Your answers" className="max-h-96 divide-y divide-[#E5E7EB] overflow-y-auto rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] px-4">
+                {question.review.map(({ label, value }) => (
+                  <div key={label} className="py-3">
+                    <dt className="text-xs text-[#6E6E73]">{label}</dt>
+                    <dd className="mt-0.5 whitespace-pre-wrap break-words text-sm">{value}</dd>
+                  </div>
+                ))}
+              </dl>
             ))}
 
             {isUnconfirmed ? (
@@ -221,12 +255,12 @@ export default function CheckpointPage() {
             ) : (
               <div className="flex flex-wrap gap-3">
                 {checkpoint?.liveBrowserAvailable && (
-                  <button type="button" disabled={busy} className={SECONDARY} onClick={() => void openEmployerPage()}>
-                    <AppWindow className="h-4 w-4" aria-hidden /> Open employer&apos;s page
+                  <button type="button" disabled={busy} className={signIn && !signIn.signedIn && !signIn.windowOpen ? PRIMARY : SECONDARY} onClick={() => void openEmployerPage()}>
+                    <AppWindow className="h-4 w-4" aria-hidden /> {signIn ? (signIn.windowOpen ? "Show sign-in window" : "Open sign-in window") : <>Open employer&apos;s page</>}
                   </button>
                 )}
-                <button type="submit" disabled={busy || incomplete} className={PRIMARY}>
-                  {busy && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />} {isApproval ? "Approve and send" : checkpoint?.kind === "sign_in" ? "I have signed in" : "Continue application"}
+                <button type="submit" disabled={busy || incomplete} className={signIn && !signIn.signedIn && !signIn.windowOpen ? SECONDARY : PRIMARY}>
+                  {busy && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />} {isApproval ? "Approve and send" : checkpoint?.kind === "sign_in" ? (signIn?.signedIn ? "Continue automation" : "I've signed in — continue") : "Continue application"}
                 </button>
               </div>
             )}
@@ -238,7 +272,7 @@ export default function CheckpointPage() {
               </p>
             )}
 
-            {saved.length > 0 && (
+            {saved.length > 0 && !isApproval && (
               <details className="border-t border-[#E5E7EB] pt-4 text-sm">
                 <summary className="cursor-pointer text-[#0071E3]">Review saved answers</summary>
                 <dl className="mt-3 space-y-2">

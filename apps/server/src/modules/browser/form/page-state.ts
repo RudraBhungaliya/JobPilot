@@ -113,9 +113,18 @@ export async function waitForContent(page: Page, timeout = 15_000): Promise<bool
 }
 
 /** Whether the page still offers to sign in, also when its form is not open. */
-export async function isSignedOut(page: Page, fieldCount: number): Promise<boolean> {
+async function isSignedOut(page: Page, fieldCount: number): Promise<boolean> {
     if (await anyVisible(page.locator('[data-automation-id="utilityButtonSignIn"]')).catch(() => false)) return true;
     return detectSignIn(page, fieldCount);
+}
+
+export type SignInState = "signed_in" | "signed_out" | "unknown";
+
+/** A page that has not appeared yet, or that asks for a check, proves nothing. */
+export async function readSignInState(page: Page, fieldCount: () => Promise<number>): Promise<SignInState> {
+    if (!(await waitForContent(page))) return "unknown";
+    if ((await detectHumanVerification(page)).detected) return "unknown";
+    return (await isSignedOut(page, await fieldCount())) ? "signed_out" : "signed_in";
 }
 
 export async function isPostingClosed(page: Page): Promise<boolean> {

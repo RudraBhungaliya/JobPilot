@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Key,
   KeyRound,
+  AppWindow,
   HelpCircle,
 } from "lucide-react";
 
@@ -39,12 +40,47 @@ interface InterventionsHubProps {
   onOpenDirectCheckpoint?: (appId: string) => void;
 }
 
+function domainOf(url?: string): string | null {
+  try {
+    return new URL(url ?? "").hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
 export function InterventionsHub({
   applications,
   onRefresh,
   onOpenDirectCheckpoint,
 }: InterventionsHubProps) {
   const [filterType, setFilterType] = useState<string>("ALL");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ id: string; text: string; failed: boolean } | null>(null);
+
+  const send = async (id: string, path: string, body?: unknown) => {
+    setBusyId(id);
+    setNotice(null);
+    try {
+      const response = await fetch(`/api/v1/applications/${encodeURIComponent(id)}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || "Something went wrong. Please try again.");
+      setNotice({ id, text: result.message, failed: false });
+      return true;
+    } catch (cause) {
+      setNotice({ id, text: cause instanceof Error ? cause.message : "Something went wrong. Please try again.", failed: true });
+      return false;
+    } finally {
+      setBusyId(null);
+    }
+  };
+  const openSignIn = (id: string) => send(id, "live-browser");
+  const continueAutomation = async (id: string) => {
+    if (await send(id, "resolve-checkpoint", { answers: { sign_in: "done" } })) onRefresh?.();
+  };
 
   // Filter paused / waiting applications in real-time
   const waitingApps = applications.filter(
@@ -203,6 +239,8 @@ export function InterventionsHub({
             const jobTitle = app.jobTitle || app.title || "Job";
             const portalUrl = app.checkpointUrl || app.jobUrl || app.canonicalUrl || app.url;
             const checkpointId = app.id;
+            const isSignIn = classification.type === "SIGN_IN";
+            const domain = isSignIn ? domainOf(portalUrl) : null;
 
             return (
               <div
@@ -227,6 +265,7 @@ export function InterventionsHub({
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs text-[#6E6E73] mt-1">
                         <span className="font-medium text-[#1D1D1F]">{companyName}</span>
+                        {domain && <span className="font-medium text-[#0071E3]">{domain}</span>}
                         {app.location && <span>• {app.location}</span>}
                         {app.atsProvider && (
                           <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB]">
@@ -264,6 +303,10 @@ export function InterventionsHub({
                   </div>
                 </div>
 
+                {notice && notice.id === app.id && (
+                  <p role={notice.failed ? "alert" : "status"} className={`text-xs ${notice.failed ? "text-[#B3261E]" : "text-[#6E6E73]"}`}>{notice.text}</p>
+                )}
+
                 {/* Bottom Actions Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                   <div className="flex items-center gap-2">
@@ -281,12 +324,33 @@ export function InterventionsHub({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {isSignIn && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === app.id}
+                          onClick={() => void openSignIn(app.id)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] transition cursor-pointer disabled:opacity-50"
+                        >
+                          <AppWindow className="w-3.5 h-3.5" />
+                          <span>Open sign-in window</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === app.id}
+                          onClick={() => void continueAutomation(app.id)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium text-[#1D1D1F] bg-white hover:bg-[#F5F5F7] border border-[#E5E7EB] transition cursor-pointer disabled:opacity-50"
+                        >
+                          <span>Continue Automation</span>
+                        </button>
+                      </>
+                    )}
                     {/* Primary Button: Navigate directly to the half-filled checkpoint page */}
                     <Link
                       href={`/checkpoint/${checkpointId}`}
-                      className="inline-flex items-center gap-2 px-5 py-2 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] shadow-none transition cursor-pointer"
+                      className={`inline-flex items-center gap-2 px-5 py-2 rounded-full text-xs font-semibold shadow-none transition cursor-pointer ${isSignIn ? "text-[#0071E3] hover:bg-[#F5F5F7]" : "text-white bg-[#0071E3] hover:bg-[#2997FF]"}`}
                     >
-                      <span>Fix & Continue Application</span>
+                      <span>{isSignIn ? "Details" : "Fix & Continue Application"}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </Link>
                   </div>
