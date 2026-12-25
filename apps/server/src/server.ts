@@ -27,7 +27,12 @@ const HOST = process.env.HOST || "0.0.0.0";
 
 shutdownService.installSignalHandlers();
 
-const server = app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, (error?: Error) => {
+    // Without a port nothing can reach this process, but its workers would still take jobs from the queue.
+    if (error) {
+        console.error(`Server could not start on port ${PORT}: ${error.message}`);
+        process.exit(1);
+    }
     console.log(`Server is running on port ${PORT} (http://127.0.0.1:${PORT})`);
     queueWorker.start();
     emailService.startOutboxWorker();
