@@ -26,15 +26,16 @@ const RESUME_SKILLS: Array<{ name: string; pattern: RegExp }> = [
 ];
 
 const SECTIONS = {
-    summary: ["summary", "professional summary", "career summary", "profile", "profile summary", "about", "about me", "objective", "career objective"],
-    skills: ["skills", "technical skills", "technical skills tools", "skills tools", "key skills", "skills summary", "technologies", "tech stack", "core competencies", "skills and technologies", "skills technologies"],
-    experience: ["experience", "work experience", "professional experience", "employment history", "employment", "work history", "internships", "internship experience", "internship", "experience internships"],
-    education: ["education", "academic background", "academics", "academic qualifications", "educational qualifications", "educational background", "education qualifications", "education and training"],
-    projects: ["projects", "personal projects", "academic projects", "key projects", "side projects", "selected projects"],
-    certifications: ["certifications", "certificates", "licenses certifications", "certifications achievements"],
-    languages: ["languages", "languages known", "spoken languages"],
-    links: ["links", "profiles", "coding profiles"],
-    other: ["achievements", "awards", "achievements leadership", "achievements awards", "awards achievements", "honors", "honors awards", "publications", "interests", "hobbies", "references", "leadership", "positions of responsibility", "extracurricular activities", "extracurriculars", "volunteer experience", "volunteering", "activities", "contact", "personal details", "declaration", "coursework", "relevant coursework"],
+    summary: ["summary", "professional summary", "career summary", "profile", "profile summary", "professional profile", "career profile", "executive summary", "about", "about me", "objective", "career objective", "professional summary and objective"],
+    skills: ["skills", "technical skills", "technical skills tools", "skills tools", "key skills", "skills summary", "technologies", "tech stack", "core competencies", "skills and technologies", "skills technologies", "skill set", "skillset", "technical expertise", "technical proficiency", "technical proficiencies", "areas of expertise", "expertise", "tools technologies", "technologies tools", "programming skills", "professional skills", "it skills", "skills expertise"],
+    experience: ["experience", "work experience", "professional experience", "employment history", "employment", "work history", "internships", "internship experience", "internship", "experience internships", "relevant experience", "industry experience", "career history", "work experience internships", "professional background", "experience details", "work"],
+    education: ["education", "academic background", "academics", "academic qualifications", "educational qualifications", "educational background", "education qualifications", "education and training", "education details", "educational details", "academic details", "academic profile", "academic qualification", "educational qualification", "qualifications"],
+    projects: ["projects", "personal projects", "academic projects", "key projects", "side projects", "selected projects", "project", "project work", "project experience", "projects experience", "notable projects", "major projects", "technical projects", "open source projects", "projects undertaken"],
+    certifications: ["certifications", "certificates", "licenses certifications", "certifications achievements", "certification", "courses certifications", "certifications courses", "professional certifications", "training certifications", "certifications training", "certifications and training", "licenses and certifications", "courses and certifications"],
+    languages: ["languages", "languages known", "spoken languages", "language", "languages spoken", "language skills", "language proficiency"],
+    links: ["links", "profiles", "coding profiles", "online profiles", "social links"],
+    contact: ["contact", "contact me", "contact information", "contact details", "contact info", "personal details", "personal information", "details"],
+    other: ["achievements", "awards", "achievements leadership", "achievements awards", "awards achievements", "honors", "honors awards", "publications", "interests", "hobbies", "references", "leadership", "positions of responsibility", "extracurricular activities", "extracurriculars", "volunteer experience", "volunteering", "activities", "declaration", "scholastic achievements", "accomplishments", "extra curricular activities", "volunteer", "research", "courses", "relevant courses", "strengths", "soft skills", "coursework", "relevant coursework"],
 } as const;
 
 export type SectionName = keyof typeof SECTIONS;
@@ -43,6 +44,8 @@ const LABEL = /^[A-Z][\w &,/+-]{2,45}:\s+/;
 const HEADINGS = new Map<string, SectionName>(
     (Object.entries(SECTIONS) as Array<[SectionName, readonly string[]]>).flatMap(([name, titles]) => titles.map((title) => [title, name] as const)),
 );
+/** For headings with spread out letters, where the space between two words is lost. */
+const JOINED_HEADINGS = new Map([...HEADINGS].map(([title, name]) => [title.replace(/ /g, ""), name] as const));
 
 class ResumeParser {
     parse(text: string): ParsedResume {
@@ -65,7 +68,7 @@ class ResumeParser {
         for (const raw of (text ?? "").split(/\r?\n/)) {
             const line = raw.trim();
             if (!line) continue;
-            const heading = HEADINGS.get(this.normalize(line));
+            const heading = this.headingOf(line);
             if (heading) {
                 current = sections[heading];
                 continue;
@@ -74,7 +77,7 @@ class ResumeParser {
             const inline = line.match(/^([A-Za-z][A-Za-z &/]{2,30}):\s*(\S.*)$/);
             const inlineHeading = inline && HEADINGS.get(this.normalize(inline[1]!));
             // Inside a skills section "Languages: C++, Go" is a category, not spoken languages.
-            if (inline && inlineHeading && inlineHeading !== "other" && inlineHeading !== "links" && !(current === sections.skills && ["languages", "skills"].includes(inlineHeading))) {
+            if (inline && inlineHeading && !["other", "links", "contact"].includes(inlineHeading) && !(current === sections.skills && ["languages", "skills"].includes(inlineHeading))) {
                 current = sections[inlineHeading];
                 current.push(inline[2]!);
                 continue;
@@ -82,6 +85,13 @@ class ResumeParser {
             current.push(line);
         }
         return { header, sections };
+    }
+
+    private headingOf(line: string): SectionName | undefined {
+        // "Languages, Go, Python" loses its commas below, but a heading has none.
+        if (line.length > 60) return undefined;
+        const title = this.normalize(line);
+        return HEADINGS.get(title) ?? (line === line.toUpperCase() ? JOINED_HEADINGS.get(title.replace(/ /g, "")) : undefined);
     }
 
     /** Lowercase names of the technologies named in the text. */

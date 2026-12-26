@@ -5,6 +5,7 @@ import { INDIAN_LOCATION_ALIASES } from "../sources/indian-locations.js";
 import { KNOWN_TECH_SKILLS, canonicalSkill } from "../agent/evaluation/matching.service.js";
 import resumeExtractor from "./resume.extractor.js";
 import resumeParser from "./resume.parser.js";
+import { joinWrapped, parseCertifications, parseLanguages, parseProjects, type ExtractedCertification, type ExtractedLanguage, type ExtractedProject } from "./resume.sections.js";
 import { findDateRange, findSingleDate, isPresent, parseResumeDate, type DateRange } from "./resume.dates.js";
 
 export interface ExtractedExperience {
@@ -41,6 +42,9 @@ export interface ExtractedResumeData {
     city?: string;
     state?: string;
     country?: string;
+    zipCode?: string;
+    /** Only when the resume labels it as an address. */
+    address?: string;
     github?: string;
     linkedin?: string;
     portfolio?: string;
@@ -50,11 +54,14 @@ export interface ExtractedResumeData {
     skills: Array<{ name: string; category?: string }>;
     experiences: ExtractedExperience[];
     educations: ExtractedEducation[];
+    projects?: ExtractedProject[];
+    certifications?: ExtractedCertification[];
+    languages?: ExtractedLanguage[];
 }
 
-const LLM_TIMEOUT_MS = 12_000;
+const LLM_TIMEOUT_MS = 30_000;
 const ROLE = /\b(engineer|developer|intern|manager|analyst|designer|architect|consultant|scientist|lead|director|administrator|specialist|associate|programmer|tester|trainee|fellow|assistant|officer|founder|co-founder|sde|sdet|swe|head|coordinator|executive|technician|researcher|teacher|instructor|mentor|freelancer?|apprentice|advocate|writer|editor|accountant|recruiter|nurse|president|vp|cto|ceo|staff)\b/i;
-const DEGREE = /(?<![\w.])(b\.?\s?tech|m\.?\s?tech|b\.\s?e\.?|be|m\.\s?e\.?|b\.?\s?sc|m\.?\s?sc|bs|b\.\s?s\.?|ms|m\.\s?s\.?|b\.?\s?a\.|b\.?\s?com|m\.?\s?com|bachelor(?:'?s)?|master(?:'?s)?|ph\.?\s?d|doctorate|mba|bba|bca|mca|diploma|associate(?:'?s)? degree|(?:higher|senior) secondary|secondary school|high school diploma|hsc|ssc|class\s(?:xii?|1[02])(?:th)?|1[02]th)(?![\w])/i;
+const DEGREE = /(?<![\w.])(b\.?\s?tech|m\.?\s?tech|b\.\s?e\.?|be|m\.\s?e\.?|b\.?\s?sc|m\.?\s?sc|bs|b\.\s?s\.?|ms|m\.\s?s\.?|b\.?\s?a\.|b\.?\s?com|m\.?\s?com|bachelor(?:'?s)?|master(?:'?s)?|ph\.?\s?d|doctorate|mba|bba|bca|mca|diploma|associate(?:'?s)? degree|(?:higher|senior) secondary|secondary school|high school diploma|hsc|ssc|class\s(?:xi{0,2}|1[02])(?:th)?|1[02]th)(?![\w])/i;
 const INSTITUTION = /\b(university|college|institute|school|academy|polytechnic|vidyalaya|vidyapeeth|iit|nit|iiit|bits|mit)\b/i;
 const BULLET = /^\s*[-*•▪●◦‣]\s*/;
 
@@ -77,6 +84,8 @@ const TRAILING_PLACE = new RegExp(`[\\s,|(–-]+((?:(?:${alternatives(CITIES)})(
 
 const titleCase = (value: string) => value.toLowerCase().replace(/(^|[\s'’-])\p{L}/gu, (letter) => letter.toUpperCase());
 const tidy = (value: string) => value.replace(/\s+/g, " ").replace(/^[\s|,;:•·–—-]+|[\s|,;:•·–—(-]+$/g, "").trim();
+/** Keeps the tabs, which separate the columns of a line. */
+const tidyLine = (value: string) => value.split("\t").map(tidy).filter(Boolean).join("\t");
 const clean = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== null && field !== "")) as T;
 
 class ResumeParserService {
@@ -98,25 +107,27 @@ class ResumeParserService {
         const rules = this.parseTextDeterministic(text);
         const provider = providerFactory.getProvider();
         // The model is there for layouts that the rules cannot follow, and it can take a long time to answer.
-        if (this.isComplete(rules) || !provider.isConfigured()) return rules;
+        if (this.isComplete(rules, text) || !provider.isConfigured()) return rules;
 
-        let timer: NodeJS.Timeout | undefined;
         try {
-            const answer = await Promise.race([
-                provider.generateJSON<Record<string, unknown>>(this.prompt(text), { temperature: 0, maxTokens: 8192 }),
-                new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The language model took too long.")), LLM_TIMEOUT_MS); }),
-            ]);
+            const answer = await provider.generateJSON<Record<string, unknown>>(this.prompt(text), { temperature: 0, maxTokens: 8192, fast: true, timeoutMs: LLM_TIMEOUT_MS });
             return this.combine(rules, this.verify(answer, text));
         } catch (error) {
             logger.warn("Resume read without the language model", { error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
             return rules;
-        } finally {
-            clearTimeout(timer);
         }
     }
 
-    private isComplete({ firstName, lastName, skills, experiences, educations }: ExtractedResumeData): boolean {
-        return Boolean(firstName && lastName && skills.length > 0 && experiences.length > 0 && educations.length > 0)
+    private isComplete(data: ExtractedResumeData, text: string): boolean {
+        const { firstName, lastName, skills, experiences, educations, projects = [] } = data;
+        const { sections } = resumeParser.split(text);
+        // A graduate's resume may have no jobs, but a section that was not understood is another matter.
+        const read = (lines: string[], entries: unknown[]) => lines.length === 0 || entries.length > 0;
+        const datesIn = sections.experience.filter((line) => findDateRange(line)).length;
+        return Boolean(firstName && lastName && skills.length > 0 && educations.length > 0)
+            && (experiences.length > 0 || (sections.experience.length === 0 && projects.length > 0))
+            && experiences.length >= datesIn
+            && read(sections.projects, projects)
             && experiences.every((job) => job.title && job.company && job.startDate)
             && educations.every((course) => course.degree && course.institution);
     }
@@ -133,10 +144,13 @@ ${text.slice(0, 15000)}
 """
 
 Return JSON with exactly this shape:
-{"firstName":null,"middleName":null,"lastName":null,"currentTitle":null,"yearsOfExperience":null,"city":null,"state":null,"country":null,"summary":null,
+{"firstName":null,"middleName":null,"lastName":null,"currentTitle":null,"yearsOfExperience":null,"city":null,"state":null,"country":null,"zipCode":null,"summary":null,
 "skills":["..."],
 "experiences":[{"company":"","title":"","location":null,"startDate":null,"endDate":null,"description":null}],
-"educations":[{"degree":"","institution":"","fieldOfStudy":null,"grade":null,"startDate":null,"endDate":null}]}`;
+"educations":[{"degree":"","institution":"","fieldOfStudy":null,"grade":null,"startDate":null,"endDate":null}],
+"projects":[{"title":"","technologies":null,"description":null,"githubUrl":null,"liveUrl":null}],
+"certifications":[{"name":"","issuer":null,"issuedAt":null}],
+"languages":[{"name":"","proficiency":null}]}`;
     }
 
     /** Drops every value the resume does not contain. */
@@ -172,6 +186,7 @@ Return JSON with exactly this shape:
             city: stated(answer.city),
             state: stated(answer.state),
             country: stated(answer.country),
+            zipCode: stated(answer.zipCode),
             summary: quoted(answer.summary),
             skills: (Array.isArray(answer.skills) ? answer.skills : [])
                 .map((skill) => stated(typeof skill === "string" ? skill : (skill as { name?: unknown } | null)?.name))
@@ -191,6 +206,16 @@ Return JSON with exactly this shape:
                 const startDate = date(row.startDate);
                 return [clean({ degree, institution, fieldOfStudy: stated(row.fieldOfStudy), grade: stated(row.grade), startDate, endDate, currentlyStudying: this.isStudying(startDate, endDate, isPresent(row.endDate)) })];
             }),
+            projects: list(answer.projects).flatMap((row) => {
+                const title = stated(row.title);
+                const link = (value: unknown) => (typeof value === "string" && /^https?:\/\//i.test(value) && text.includes(value) ? value : undefined);
+                return title ? [clean({ title, technologies: quoted(row.technologies), description: quoted(row.description), githubUrl: link(row.githubUrl), liveUrl: link(row.liveUrl) })] : [];
+            }),
+            certifications: list(answer.certifications).flatMap((row) => {
+                const name = stated(row.name);
+                return name ? [clean({ name, issuer: stated(row.issuer), issuedAt: date(row.issuedAt) })] : [];
+            }),
+            languages: parseLanguages(list(answer.languages).flatMap((row) => (stated(row.name) ? [`${row.name} ${stated(row.proficiency) ?? ""}`] : []))),
         });
     }
 
@@ -205,6 +230,7 @@ Return JSON with exactly this shape:
             const pattern = KNOWN_TECH_SKILLS.find((skill) => skill.name === name)?.pattern;
             return !known.has(name.toLowerCase()) && !(pattern && listed.some((skill) => pattern.test(skill)));
         });
+        const longer = <T>(first: T[] = [], second: T[] = []) => (first.length >= second.length ? first : second);
         const hasName = model.firstName && model.lastName;
         const experiences = model.experiences.length >= rules.experiences.length ? model.experiences : rules.experiences;
         return clean({
@@ -215,6 +241,10 @@ Return JSON with exactly this shape:
             city: rules.city ?? model.city,
             state: rules.state ?? model.state,
             country: rules.country ?? model.country,
+            zipCode: rules.zipCode ?? model.zipCode,
+            projects: longer(model.projects, rules.projects),
+            certifications: longer(model.certifications, rules.certifications),
+            languages: longer(model.languages, rules.languages),
             yearsOfExperience: rules.yearsOfExperience ?? model.yearsOfExperience,
             currentTitle: this.current(experiences)?.title ?? model.currentTitle ?? rules.currentTitle,
             currentCompany: this.current(experiences)?.company,
@@ -232,16 +262,17 @@ Return JSON with exactly this shape:
 
     private parseTextDeterministic(text: string): ExtractedResumeData {
         const { header, sections } = resumeParser.split(text);
-        const top = header.slice(0, 12);
+        const top = [...header.slice(0, 12), ...sections.contact.slice(0, 10)];
         const experiences = this.parseExperiences(sections.experience);
         const educations = this.parseEducations(sections.education);
         const latest = this.current(experiences);
+        const email = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0].toLowerCase();
         const years = text.match(/(?<![\d.])(\d{1,2}(?:\.\d+)?)\+?\s*(?:years|yrs)\.?\s+(?:of\s+)?(?:[\w-]+\s+){0,3}?(?:experience|exp)\b/i)?.[1];
         const summary = sections.summary.join(" ").replace(/\s+/g, " ").trim();
 
         return clean({
-            ...this.parseName(top),
-            email: text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0].toLowerCase(),
+            ...this.parseName(header, email),
+            email,
             phone: this.parsePhone(top.join("\n")) ?? this.parsePhone(text),
             ...this.parsePlace(top),
             ...this.parseLinks(text, top),
@@ -252,11 +283,29 @@ Return JSON with exactly this shape:
             skills: resumeParser.parse(text).skills.map((name) => ({ name })),
             experiences,
             educations,
+            projects: parseProjects(sections.projects, sections.links),
+            certifications: parseCertifications(sections.certifications),
+            languages: parseLanguages(sections.languages),
         });
     }
 
-    private parseName(top: string[]): Pick<ExtractedResumeData, "firstName" | "middleName" | "lastName"> {
-        for (const line of top.slice(0, 5)) {
+    /** "Priya" above "Raghavan": a first and a last name on their own lines. */
+    private joinSplitName(lines: string[], email?: string): string[] {
+        const [first, second, ...rest] = lines;
+        // The space is lost when the letters are spread out: "SARADSOUZA" with sara.dsouza@example.com.
+        const parts = email?.split("@")[0]!.split(/[^a-z]+/).filter(Boolean) ?? [];
+        const joined = first?.trim() ?? "";
+        if (parts.length === 2 && !joined.includes(" ") && joined.toLowerCase().replace(/[^a-z]/g, "") === parts.join("")) {
+            return [`${joined.slice(0, parts[0]!.length)} ${joined.slice(parts[0]!.length)}`, second ?? "", ...rest];
+        }
+        const isWord = (line?: string) => !!line && /^\p{Lu}[\p{L}'’-]+$/u.test(line.trim());
+        const account = email?.split("@")[0]!.replace(/[^a-z]/g, "") ?? "";
+        const named = [first, second].some((line) => line && line.length > 2 && account.includes(line.trim().toLowerCase()));
+        return isWord(first) && isWord(second) && named ? [`${first!.trim()} ${second!.trim()}`, ...rest] : lines;
+    }
+
+    private parseName(header: string[], email?: string): Pick<ExtractedResumeData, "firstName" | "middleName" | "lastName"> {
+        for (const line of this.joinSplitName(header, email).slice(0, 5)) {
             const candidate = line.replace(/^(?:full\s+)?name\s*:\s*/i, "").split(/[|\t•·,]| [-–—] /)[0]!.replace(/^(?:mr|mrs|ms|dr|er)\.?\s+/i, "").trim();
             const words = candidate.split(/\s+/);
             if (words.length < 2 || words.length > 4 || candidate.length > 45) continue;
@@ -281,23 +330,32 @@ Return JSON with exactly this shape:
     }
 
     /** Reads only the lines about the candidate: an employer's city is not the candidate's home. */
-    private parsePlace(lines: string[]): Pick<ExtractedResumeData, "city" | "state" | "country"> {
+    private parsePlace(lines: string[]): Pick<ExtractedResumeData, "city" | "state" | "country" | "zipCode" | "address"> {
         const text = lines.map((line) => line.replace(/\S+@\S+|https?:\/\/\S+/g, " ")).join("\n");
         const find = (names: string[]) => names.find((name) => new RegExp(`(?<![\\w@/.-])${name.replace(/\./g, "\\.")}(?![\\w@/-])`, name === "us" ? "" : "i").test(text));
         const american = text.match(new RegExp(`\\b([A-Z][A-Za-z.]+(?: [A-Z][a-z]+){0,2}),\\s*(${US_STATES})\\b(?!\\w)`));
         const city = find(CITIES);
         const state = find(Object.keys(STATES));
         const country = find(Object.keys(COUNTRIES).filter((name) => name !== "us"));
-        if (american && !city) return { city: american[1], state: american[2], country: "United States" };
+        if (american && !city) return clean({ city: american[1], state: american[2], country: "United States", zipCode: this.parseZip(text, "United States") });
         if (!city && country) {
             const named = text.match(new RegExp(`([A-Z][a-z]+(?: [A-Z][a-z]+)?),\\s*(?:[A-Z][A-Za-z ]+,\\s*)?${country}`, "i"));
             if (named && /^[A-Z]/.test(named[1]!)) return { city: named[1], country: COUNTRIES[country] };
         }
+        const zipCode = this.parseZip(text, country ? COUNTRIES[country] : city || state ? "India" : undefined);
         return clean({
+            zipCode,
+            address: text.match(/\baddress\s*:\s*([^\n|]{10,150})/i)?.[1]!.trim(),
             city: city && titleCase({ bangalore: "bengaluru", gurugram: "gurgaon", bombay: "mumbai", madras: "chennai", calcutta: "kolkata" }[city] ?? city),
             state: state && STATES[state],
             country: country ? COUNTRIES[country] : city || state ? "India" : undefined,
         });
+    }
+
+    private parseZip(text: string, country?: string): string | undefined {
+        if (country === "India") return text.match(/(?<![\d+-]|\d )[1-9]\d{2} ?\d{3}(?![\d-]| \d)/)?.[0].replace(" ", "");
+        if (country === "United States") return text.match(new RegExp(`\\b(?:${US_STATES})\\s+(\\d{5}(?:-\\d{4})?)\\b`))?.[1];
+        return undefined;
     }
 
     private parseLinks(text: string, top: string[]) {
@@ -327,10 +385,10 @@ Return JSON with exactly this shape:
 
     /** Splits "Title | Company (City)" and similar forms. */
     private splitJob(source: string): { title?: string; company?: string; location?: string; rest?: string } {
-        let text = tidy(source.replace(/\(\s*\)/g, ""));
+        let text = tidyLine(source.replace(/\(\s*\)/g, ""));
         const place = ` ${text}`.match(TRAILING_PLACE);
         const location = place ? tidy(place[1]!) : undefined;
-        if (location) text = tidy(` ${text}`.slice(0, place!.index));
+        if (location) text = tidyLine(` ${text}`.slice(0, place!.index));
         if (!text) return { location };
         const parts = text.split(/\s*[|\t•·]\s*|\s+(?:[-–—]|at|@)\s+/).map(tidy).filter(Boolean);
         if (parts.length === 1 && ROLE.test(text)) {
@@ -340,8 +398,11 @@ Return JSON with exactly this shape:
         }
         if (parts.length >= 2) {
             const titleAt = Math.max(0, parts.findIndex((part) => ROLE.test(part)));
-            const others = parts.filter((_, index) => index !== titleAt);
-            return { title: parts[titleAt], company: others[0], location: location ?? others[1] };
+            // "SDE Intern    React, Redis, SQL": a list of technologies is not the employer.
+            const isTech = (part: string) => part.includes(",") && resumeParser.extractKeywords(part).length >= 2;
+            const others = parts.filter((part, index) => index !== titleAt && !isTech(part));
+            const rest = parts.filter((part, index) => index !== titleAt && isTech(part)).join(", ") || undefined;
+            return { title: parts[titleAt], company: others[0], location: location ?? others[1], rest };
         }
         if (!ROLE.test(text)) return { company: text || undefined, location };
         // "SDE Intern MERN Stack, Redis": the technologies after the role are not part of the title.
@@ -387,6 +448,9 @@ Return JSON with exactly this shape:
                 const nothingOnLine = !job.title && !job.company;
                 // The line above holds the job when the dates stand alone; otherwise the second half usually follows.
                 if (nothingOnLine && index - 1 > taken && isHeader(index - 1)) fill(this.splitJob(lines[(from = index - 1)]!));
+                // "Backend Engineer" above "Acme · Pune  Jan 2023 – Present"; the line below is then the first bullet point.
+                const isRole = (at: number) => isHeader(at) && ROLE.test(lines[at]!) && lines[at]!.split(/\s+/).length <= 8;
+                if (!job.title && !nothingOnLine && index - 1 > taken && isRole(index - 1) && startsAfter(index - 1, taken)) fill(this.splitJob(lines[(from = index - 1)]!));
                 if (!complete() && !nothingOnLine && isHeader(index + 1)) fill(this.splitJob(lines[(to = index + 1)]!));
                 if (!complete() && from - 1 > taken && isHeader(from - 1) && startsAfter(from - 1, taken)) fill(this.splitJob(lines[--from]!));
                 if (!complete() && to === index && isHeader(index + 1)) fill(this.splitJob(lines[(to = index + 1)]!));
@@ -418,7 +482,7 @@ Return JSON with exactly this shape:
         let previousWasBullet = false;
         for (const line of lines) {
             const bullet = BULLET.test(line);
-            if (!bullet && previousWasBullet && points.length > 0) points[points.length - 1] += ` ${line}`;
+            if (!bullet && previousWasBullet && points.length > 0) points[points.length - 1] = joinWrapped(points[points.length - 1]!, line);
             else points.push(line.replace(BULLET, ""));
             previousWasBullet ||= bullet;
         }
@@ -431,17 +495,19 @@ Return JSON with exactly this shape:
         for (const raw of lines) {
             let line = raw.replace(BULLET, "");
             const grade = line.match(/\b(?:c\.?g\.?p\.?a|s?gpa|grade|percentage|percentile|score|marks)\.?\s*(?:[:\-–]|of)?\s*(\d{1,3}(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*%?)/i)
-                ?? line.match(/(?<!\d)(\d{1,2}(?:\.\d+)?\s*\/\s*10(?:\.0)?|\d{2}(?:\.\d+)?\s*%)\s*(?:c?gpa)?/i);
+                ?? line.match(/(?<!\d)(\d{1,2}(?:\.\d+)?\s*\/\s*10(?:\.0)?|\d{2}(?:\.\d+)?\s*%)\s*(?:c?gpa)?/i)
+                ?? line.match(/(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*(?:c\.?g\.?p\.?a|s?gpa|cpi)\b/i);
             if (grade) line = line.replace(grade[0], " ");
             const dates = findDateRange(line) ?? findSingleDate(line);
             if (dates) line = line.replace(dates.text, " ").replace(/\b(?:expected|graduat(?:ed|ion|ing)|class of|batch of)\b:?/gi, " ");
-            line = tidy(line.replace(/\(\s*[,–-]*\s*\)/g, " "));
+            line = tidyLine(line.replace(/\(\s*[,–-]*\s*\)/g, " "));
 
             const found: Draft = {};
             const hasDegree = DEGREE.test(line);
             const hasInstitution = INSTITUTION.test(line);
             if (hasDegree && hasInstitution) {
-                const parts = line.split(/\s*[|\t•·]\s*|\s+[-–—]\s+|\s+(?:from|at)\s+|,\s+/).map(tidy).filter(Boolean);
+                // A table without lines: "B.Tech (Information Technology) Example University".
+                const parts = line.replace(/\)\s+(?=\p{Lu})/u, ")\t").split(/\s*[|\t•·]\s*|\s+[-–—]\s+|\s+(?:from|at)\s+|,\s+/).map(tidy).filter(Boolean);
                 const degreeAt = parts.findIndex((part) => DEGREE.test(part));
                 const institutionAt = parts.findIndex((part, index) => index !== degreeAt && INSTITUTION.test(part));
                 if (institutionAt >= 0) {
@@ -465,7 +531,8 @@ Return JSON with exactly this shape:
                 drafts.push(target);
             }
             if (found.degree) {
-                const field = found.degree.match(/^(.*?)\s+(?:in|of(?=\s+(?:computer|information|electronics|mechanical|civil|electrical)\b))\s+(.+)$/i) ?? found.degree.match(/^([^,(]+)[,(]\s*(.+?)\)?$/);
+                const field = found.degree.match(/^(.*?)\s+(?:in|of(?=\s+(?:computer|information|electronics|mechanical|civil|electrical)\b))\s+(.+)$/i) ?? found.degree.match(/^([^,(]+)[,(]\s*(.+?)\)?$/)
+                    ?? found.degree.match(/^([BM]\.?\s?(?:Sc|A|Com|Tech|E)\.?)\s+(\p{Lu}.+)$/u);
                 target.degree = tidy(field ? field[1]! : found.degree);
                 if (field) target.fieldOfStudy = tidy(field[2]!);
             }
@@ -476,7 +543,15 @@ Return JSON with exactly this shape:
                 if (this.isStudying(dates.startDate, dates.endDate, dates.current)) target.currentlyStudying = true;
             }
         }
-        return drafts.filter((draft): draft is ExtractedEducation => !!draft.degree && !!draft.institution);
+        return drafts.filter((draft): draft is ExtractedEducation => !!draft.degree && !!draft.institution)
+            .map((draft) => ({ ...draft, institution: this.withoutPlace(draft.institution) }));
+    }
+
+    /** "Example University, Gandhinagar, Gujarat" is asked for as "Example University". The city stays where it tells campuses apart. */
+    private withoutPlace(institution: string): string {
+        const name = tidy(institution.replace(new RegExp(`,\\s*${REGION}\\s*$`, "i"), "")) || institution;
+        if (/\b(?:institute|iit|nit|iiit|iim|bits)\b/i.test(name)) return name;
+        return tidy(name.replace(new RegExp(`,\\s*(?:${alternatives(CITIES)})\\s*$`, "i"), "")) || name;
     }
 }
 
