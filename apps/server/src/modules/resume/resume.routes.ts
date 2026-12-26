@@ -3,7 +3,9 @@ import multer from "multer";
 import { randomUUID } from "node:crypto";
 
 import authMiddleware from "../auth/auth.middleware.js";
+import { expensiveLimit } from "../../middleware/rate-limit.middleware.js";
 import resumeController from "./resume.controller.js";
+import { IMAGE_TYPES } from "./resume.extractor.js";
 
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +17,7 @@ try {
     // Ignore if already exists
 }
 
-const ALLOWED_EXTENSIONS = new Set([".pdf", ".docx", ".doc", ".txt", ".md"]);
+const ALLOWED_EXTENSIONS = new Set([".pdf", ".docx", ".doc", ".txt", ".md", ...Object.keys(IMAGE_TYPES)]);
 
 const storage = multer.diskStorage({
     destination: (_req, _file, callback) => callback(null, uploadDir),
@@ -37,17 +39,14 @@ const upload = multer({
 
 const router = Router();
 
-// Parsing alone needs no account; saving the result to the profile does.
-router.post("/parse-text", (req, res, next) => {
-    if (req.headers.authorization || req.body?.saveToProfile === true) {
-        return authMiddleware(req, res, (error?: unknown) => (error ? next(error) : void resumeController.parseTextDirect(req, res)));
-    }
-    return resumeController.parseTextDirect(req, res);
-});
+// Reading a resume uses a paid language model, so it needs an account.
+router.post("/parse-text", authMiddleware, expensiveLimit, resumeController.parseTextDirect.bind(resumeController));
 
 // Preview parsing is ephemeral: the uploaded file is deleted after extraction
 router.post(
     "/preview",
+    authMiddleware,
+    expensiveLimit,
     upload.single("resume"),
     resumeController.preview.bind(resumeController)
 );
@@ -55,6 +54,7 @@ router.post(
 router.post(
     "/",
     authMiddleware,
+    expensiveLimit,
     upload.single("resume"),
     resumeController.create.bind(resumeController)
 );

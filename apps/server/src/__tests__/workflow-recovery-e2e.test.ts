@@ -334,7 +334,7 @@ test("End-to-End Workflow Recovery, Discovery Persistence & HITL Continuity Suit
 
     assert.throws(
       () => verifyAccessToken(chkToken),
-      /Scoped checkpoint token cannot be used as an access token/,
+      /does not give access to an account/,
     );
 
     const origEnv = process.env.NODE_ENV;

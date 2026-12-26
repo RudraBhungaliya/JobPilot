@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { expensiveLimit } from "../../middleware/rate-limit.middleware.js";
 import authMiddlewares, { optionalAuthMiddleware } from "../auth/auth.middleware.js";
 import jobController from "./job.controller.js";
 
@@ -19,7 +20,7 @@ router.get(
 );
 
 router.post("/", authMiddlewares, jobController.create.bind(jobController));
-router.post("/ingest", authMiddlewares, jobController.ingest.bind(jobController));
+router.post("/ingest", authMiddlewares, expensiveLimit, jobController.ingest.bind(jobController));
 router.get("/", authMiddlewares, jobController.getAll.bind(jobController));
 router.get("/:id", authMiddlewares, jobController.getOne.bind(jobController));
 router.patch("/:id", authMiddlewares, jobController.update.bind(jobController));

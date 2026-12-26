@@ -35,6 +35,9 @@ import { useRouter } from "next/navigation";
 import { JobSearchLoopsView } from "../components/job-search-loops";
 import type { UploadedResume } from "../lib/domain-types";
 import { InterventionsHub } from "../components/interventions-hub";
+import { RequireSession } from "../components/require-session";
+import { AccountSettings } from "../components/account-settings";
+import { ServerStatus } from "../components/server-status";
 import { formatPeriod, graduationDate, historyEntry } from "../lib/history-entry";
 import { EmailUpdates } from "../components/email-updates";
 import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
@@ -119,6 +122,9 @@ export interface CandidateProfile {
   codeforces?: string;
 
   skills: string[];
+  projects?: Array<{ id?: string; title: string; description?: string | null; technologies?: string | null; githubUrl?: string | null; liveUrl?: string | null }>;
+  certifications?: Array<{ id?: string; name: string; issuer?: string | null; issuedAt?: string | null }>;
+  languages?: Array<{ id?: string; name: string; proficiency?: string | null }>;
 
   // Education fields
   institution?: string;
@@ -245,6 +251,9 @@ function toCandidateProfile(d: any): CandidateProfile {
     educations: d.educations ?? [],
     experienceDescription: experience?.description ?? "",
     experiences: d.experiences ?? [],
+    projects: d.profileProjects ?? [],
+    certifications: d.certifications ?? [],
+    languages: d.languages ?? [],
   };
 }
 
@@ -270,6 +279,14 @@ const CATEGORY_LABELS = { TIER_1_MNC: "MNC", TIER_2_UNICORN: "Semi-MNC", REMOTE:
 const JOBS_PER_PAGE = 40;
 
 export default function Home() {
+  return (
+    <RequireSession>
+      <Cockpit />
+    </RequireSession>
+  );
+}
+
+function Cockpit() {
   const router = useRouter();
   // Navigation Tabs: dashboard | jobs | pipeline | loops | profile | reviews | interventions
   const [currentTab, setCurrentTab] = useState<"dashboard" | "jobs" | "pipeline" | "loops" | "profile" | "reviews" | "interventions">("dashboard");
@@ -334,6 +351,7 @@ export default function Home() {
 
   // Human-in-the-Loop Checkpoint Modal
   const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"success" | "error">("success");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [preApplyModalOpen, setPreApplyModalOpen] = useState(false);
   const [preApplyTargetJob, setPreApplyTargetJob] = useState<JobOpening | null>(null);
@@ -375,8 +393,9 @@ export default function Home() {
   const [queuedJobAlert, setQueuedJobAlert] = useState<{ title: string; company: string; id: string } | null>(null);
 
   // Toast feedback helper
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: "success" | "error" = "success") => {
     setToastMessage(msg);
+    setToastTone(tone);
     setTimeout(() => setToastMessage(null), 4500);
   };
 
@@ -607,6 +626,11 @@ export default function Home() {
   };
 
   const saveCandidateProfile = async () => {
+    // An empty form would replace the stored profile.
+    if (!profileLoaded) {
+      showToast("Your profile has not been loaded yet, so it was not saved.", "error");
+      return;
+    }
     const prof = profile;
     setIsSavingProfile(true);
     try {
@@ -694,10 +718,10 @@ export default function Home() {
         showToast("Profile saved.");
       } else {
         const errJson = await res.json().catch(() => null);
-        showToast(`Could not save profile: ${errJson?.message || "Server error"}`);
+        showToast(`Could not save profile: ${errJson?.message || "Server error"}`, "error");
       }
     } catch {
-      showToast("Network error saving profile.");
+      showToast("Network error saving profile.", "error");
     } finally {
       setIsSavingProfile(false);
     }
@@ -947,7 +971,7 @@ export default function Home() {
       if (!res.ok || !json.data) throw new Error(json.message || "The resume could not be read. Please try again.");
       await Promise.all([fetchResumes(), showSavedResume(json.data.profile, uploadedFile.name)]);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "The resume could not be uploaded.");
+      showToast(error instanceof Error ? error.message : "The resume could not be uploaded.", "error");
     } finally {
       // The same file can be chosen again.
       input.value = "";
@@ -975,7 +999,7 @@ export default function Home() {
       setPasteModalOpen(false);
       setPasteText("");
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "The text could not be read.");
+      showToast(error instanceof Error ? error.message : "The text could not be read.", "error");
     } finally {
       setIsParsing(false);
     }
@@ -1017,7 +1041,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       }
     } catch (err: any) {
       setTailorModal((prev) => (prev ? { ...prev, isGenerating: false } : null));
-      showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`);
+      showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`, "error");
     }
   };
 
@@ -1144,7 +1168,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           a.id === tempId ? { ...a, status: "FAILED", step: err.message || "Failed to apply" } : a
         )
       );
-      showToast(`Submission notice: ${err.message || "Error submitting application"}`);
+      showToast(`Submission notice: ${err.message || "Error submitting application"}`, "error");
     } finally {
       setIsApplying(false);
     }
@@ -1163,7 +1187,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         : `Removed ${closed} closed, ${unsuitable} unsuitable and ${stalled} stalled.`);
       await Promise.all([fetchBackendApplications(), fetchPipelineStats()]);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "The applications could not be checked. Please try again.");
+      showToast(error instanceof Error ? error.message : "The applications could not be checked. Please try again.", "error");
     } finally {
       setIsCleaning(false);
     }
@@ -1189,7 +1213,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[min(28rem,calc(100vw-2rem))] bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
-          {toastMessage.startsWith("Not queued")
+          {toastTone === "error" || toastMessage.startsWith("Not queued")
             ? <ShieldAlert className="w-4 h-4 text-[#FF9500] shrink-0" />
             : <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />}
           <span className="font-medium">{toastMessage}</span>
@@ -1201,7 +1225,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         type="file"
         ref={fileInputRef}
         onChange={handleFileUpload}
-        accept=".pdf,.docx,.txt"
+        accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
         className="hidden"
       />
 
@@ -1376,6 +1400,18 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
       {/* MAIN CONTENT AREA */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
+        <ServerStatus
+          onRecovered={() => {
+            void fetchLiveJobs();
+            void fetchOpeningTotal();
+            void fetchCandidateProfile();
+            void fetchPipelineStats();
+            void fetchBackendApplications();
+            void fetchNotifications();
+            void fetchResumes();
+            setLoopNews((count) => count + 1);
+          }}
+        />
         {/* TOP HEADER */}
         <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#E5E7EB] bg-white/80 px-6 backdrop-blur-xl">
           <div className="flex items-center gap-3">
@@ -2834,7 +2870,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                   </div>
                 </div>
 
-                {((profile.educations?.length ?? 0) > 0 || (profile.experiences?.length ?? 0) > 0) && (
+                {((profile.educations?.length ?? 0) > 0 || (profile.experiences?.length ?? 0) > 0 || (profile.projects?.length ?? 0) > 0) && (
                   <div className="space-y-3 pt-6 border-t border-[#E5E7EB]" data-testid="saved-history">
                     <h3 className="text-xs font-semibold text-[#6E6E73] uppercase tracking-wider font-mono flex items-center gap-2">
                       <Briefcase className="w-3.5 h-3.5 text-[#0071E3]" />
@@ -2856,6 +2892,30 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                           <span className="text-[#6E6E73]">{[formatPeriod(course.startDate, course.endDate, course.currentlyStudying), course.grade].filter(Boolean).join(" · ")}</span>
                         </li>
                       ))}
+                      {(profile.projects ?? []).map((project, index) => (
+                        <li key={project.id ?? `project-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5">
+                          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+                            <span className="font-semibold text-[#1D1D1F]">{project.title}</span>
+                            {(project.githubUrl || project.liveUrl) && (
+                              <a href={project.githubUrl || project.liveUrl || undefined} target="_blank" rel="noreferrer" className="text-[#0071E3] hover:underline">Open project</a>
+                            )}
+                          </div>
+                          {project.technologies && <p className="mt-1 text-[#6E6E73]">{project.technologies}</p>}
+                          {project.description && <p className="mt-1.5 text-[#6E6E73] whitespace-pre-line line-clamp-6">{project.description}</p>}
+                        </li>
+                      ))}
+                      {(profile.certifications ?? []).map((certification, index) => (
+                        <li key={certification.id ?? `certification-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 flex flex-wrap justify-between gap-x-4 gap-y-1">
+                          <span className="font-semibold text-[#1D1D1F]">{certification.name}</span>
+                          <span className="text-[#6E6E73]">{certification.issuer}</span>
+                        </li>
+                      ))}
+                      {(profile.languages?.length ?? 0) > 0 && (
+                        <li className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 text-[#6E6E73]">
+                          <span className="font-semibold text-[#1D1D1F]">Languages: </span>
+                          {profile.languages!.map(({ name, proficiency }) => (proficiency ? `${name} (${proficiency})` : name)).join(", ")}
+                        </li>
+                      )}
                     </ul>
                   </div>
                 )}
@@ -2988,11 +3048,12 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                 </div>
 
                 <EmailUpdates />
+                <AccountSettings />
 
                 {/* Footer Save Button */}
                 <div className="pt-6 border-t border-[#E5E7EB] flex items-center justify-between">
                   <span className="text-[11px] text-[#6E6E73]">
-                    All inputs save directly to your PostgreSQL profile and power real-time form autofill across ATS adapters.
+                    JobPilot uses these details to fill in application forms.
                   </span>
                   <button
                     onClick={() => saveCandidateProfile()}

@@ -8,42 +8,37 @@ function getAccessTokenSecret(): string {
     return secret;
 }
 
-function getRefreshTokenSecret(): string {
-    const secret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
-    if (!secret || secret.length < 32) throw new Error("A JWT refresh secret of at least 32 characters is required.");
-    return secret;
-}
-
-function getAccessTokenExpiresIn(): string {
-    return process.env.JWT_ACCESS_EXPIRES_IN ?? "15m";
-}
-
-function getRefreshTokenExpiresIn(): string {
-    return process.env.JWT_REFRESH_EXPIRES_IN ?? "7d";
+/** How long a sign-in lasts. */
+function getSessionExpiresIn(): string {
+    return process.env.JWT_EXPIRES_IN || "7d";
 }
 
 export function generateAccessToken(payload: JwtPayload): string {
-    return jwt.sign(payload, getAccessTokenSecret(), {
-        expiresIn: getAccessTokenExpiresIn() as any,
-    });
-}
-
-export function generateRefreshToken(payload: JwtPayload): string {
-    return jwt.sign(payload, getRefreshTokenSecret(), {
-        expiresIn: getRefreshTokenExpiresIn() as any,
-    });
+    return jwt.sign({ ...payload, purpose: "access" }, getAccessTokenSecret(), { algorithm: "HS256", expiresIn: getSessionExpiresIn() as any });
 }
 
 export function verifyAccessToken(token: string): JwtPayload {
-    const payload = jwt.verify(token, getAccessTokenSecret()) as any;
-    if (payload.purpose === "checkpoint_access") {
-        throw new Error("Scoped checkpoint token cannot be used as an access token.");
-    }
+    const payload = jwt.verify(token, getAccessTokenSecret(), { algorithms: ["HS256"] }) as any;
+    if (payload.purpose !== "access" || !payload.userId) throw new Error("This token does not give access to an account.");
     return payload as JwtPayload;
 }
 
-export function verifyRefreshToken(token: string): JwtPayload {
-    return jwt.verify(token, getRefreshTokenSecret()) as JwtPayload;
+/** Links in emails. They stop working once the password has changed. */
+export type EmailTokenPurpose = "verify_email" | "reset_password";
+export interface EmailTokenPayload {
+    userId: string;
+    email: string;
+    sessionVersion: number;
+}
+
+export function generateEmailToken(purpose: EmailTokenPurpose, payload: EmailTokenPayload): string {
+    return jwt.sign({ ...payload, purpose }, getAccessTokenSecret(), { algorithm: "HS256", expiresIn: purpose === "verify_email" ? "24h" : "30m" });
+}
+
+export function verifyEmailToken(purpose: EmailTokenPurpose, token: string): EmailTokenPayload {
+    const payload = jwt.verify(token, getAccessTokenSecret(), { algorithms: ["HS256"] }) as any;
+    if (payload.purpose !== purpose || !payload.userId) throw new Error("This link is for something else.");
+    return payload as EmailTokenPayload;
 }
 
 export interface CheckpointTokenPayload {

@@ -1,9 +1,10 @@
 import type { NextFunction, Request, Response } from "express";
+import { prisma } from "@jobpilot/database";
 
 import { AppError } from "../../core/errors/AppError.js";
+import { SESSION_COOKIE } from "./auth.cookies.js";
 import { verifyAccessToken } from "./auth.tokens.js";
 import type { AuthUser } from "./auth.types.js";
-import { prisma } from "@jobpilot/database";
 
 declare global {
     namespace Express {
@@ -13,107 +14,65 @@ declare global {
     }
 }
 
-let devUserEnsured = false;
-let lastDevUserAttempt = 0;
-const DEV_USER_RETRY_INTERVAL_MS = 60000;
+export const DEV_USER_ID = "usr_dev_candidate_default";
 
-async function ensureDevUser(userId = "usr_dev_candidate_default") {
-    if (process.env.NODE_ENV === "production") return;
-    if (devUserEnsured) return;
-    const now = Date.now();
-    if (now - lastDevUserAttempt < DEV_USER_RETRY_INTERVAL_MS) {
-        return;
-    }
-    lastDevUserAttempt = now;
+/** Uses one local account without a sign-in. Only for development, and only when asked for. */
+export function isDevAuthEnabled(): boolean {
+    return process.env.NODE_ENV !== "production" && process.env.DEV_AUTH_ENABLED === "true";
+}
+
+async function getDevUser(): Promise<AuthUser> {
+    const user = await prisma.user.upsert({
+        where: { id: DEV_USER_ID },
+        update: {},
+        // No password matches this value, so nobody can sign in with it.
+        create: { id: DEV_USER_ID, email: "candidate@jobpilot.io", password: "!" },
+    });
+    return { id: user.id, email: user.email, role: user.role };
+}
+
+function readToken(req: Request): string | undefined {
+    const header = req.headers.authorization;
+    return header?.startsWith("Bearer ") ? header.slice(7) : req.cookies?.[SESSION_COOKIE];
+}
+
+/** The account of a valid session. An account that is gone or has a new password ends its sessions. */
+async function findSessionUser(token: string): Promise<AuthUser | null> {
+    let payload;
+    try { payload = verifyAccessToken(token); } catch { return null; }
+    const user = await prisma.user.findUnique({ where: { id: payload.userId }, select: { id: true, email: true, role: true, sessionVersion: true } });
+    if (!user || user.sessionVersion !== (payload.sessionVersion ?? 0)) return null;
+    return { id: user.id, email: user.email, role: user.role };
+}
+
+async function authenticate(req: Request): Promise<AuthUser | null> {
+    const token = readToken(req);
+    if (token) return findSessionUser(token);
+    return isDevAuthEnabled() ? getDevUser() : null;
+}
+
+export default async function authMiddleware(req: Request, _res: Response, next: NextFunction) {
     try {
-        await prisma.user.upsert({
-            where: { id: userId },
-            update: {},
-            create: {
-                id: userId,
-                email: "candidate@jobpilot.io",
-                password: "dev_hashed_password",
-                role: "USER",
-            },
-        });
-        devUserEnsured = true;
-    } catch {
-        // Database not reachable yet; retry after cooldown
+        const user = await authenticate(req);
+        if (!user) return next(new AppError("Please sign in.", 401, "UNAUTHORIZED"));
+        req.user = user;
+        next();
+    } catch (error) {
+        next(error);
     }
 }
 
-export default async function authMiddleware(
-    req: Request,
-    _res: Response,
-    next: NextFunction
-) {
-    const authHeader = req.headers.authorization;
-    const queryToken = typeof req.query?.token === "string" ? req.query.token : undefined;
-    const rawToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : queryToken;
-
-    if (rawToken) {
-        try {
-            const payload = verifyAccessToken(rawToken);
-            req.user = {
-                id: payload.userId,
-                email: payload.email,
-                role: payload.role,
-            };
-            return next();
-        } catch {
-            if (process.env.NODE_ENV === "production") {
-                return next(new AppError("Unauthorized", 401));
-            }
-        }
+/** For pages that also open with a link from an email. */
+export async function optionalAuthMiddleware(req: Request, _res: Response, next: NextFunction) {
+    try {
+        const user = await authenticate(req);
+        if (user) req.user = user;
+        next();
+    } catch (error) {
+        next(error);
     }
-
-    if (process.env.NODE_ENV === "production") {
-        return next(new AppError("Unauthorized: A valid Bearer token is required in production.", 401));
-    }
-
-    const devUserId = (req.headers["x-user-id"] as string) || "usr_dev_candidate_default";
-    await ensureDevUser(devUserId);
-    req.user = {
-        id: devUserId,
-        email: "candidate@jobpilot.io",
-        role: "USER",
-    };
-    next();
 }
 
-export async function optionalAuthMiddleware(
-    req: Request,
-    _res: Response,
-    next: NextFunction
-) {
-    const authHeader = req.headers.authorization;
-    const queryToken = typeof req.query?.token === "string" ? req.query.token : undefined;
-    const rawToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : queryToken;
-
-    if (rawToken) {
-        try {
-            const payload = verifyAccessToken(rawToken);
-            req.user = {
-                id: payload.userId,
-                email: payload.email,
-                role: payload.role,
-            };
-            return next();
-        } catch {
-            // invalid token, proceed without error
-        }
-    }
-
-    if (process.env.NODE_ENV === "production") {
-        return next();
-    }
-
-    const devUserId = (req.headers["x-user-id"] as string) || "usr_dev_candidate_default";
-    req.user = {
-        id: devUserId,
-        email: "candidate@jobpilot.io",
-        role: "USER",
-    };
-    next();
+export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
+    next(req.user?.role === "ADMIN" ? undefined : new AppError("Only an administrator can do this.", 403, "FORBIDDEN"));
 }
-

@@ -1,6 +1,7 @@
 /**
- * Resolves the address that update emails go to: the one the candidate entered
- * on their profile, falling back to the address they registered with.
+ * Resolves the address that update emails go to: the confirmed address of the
+ * account. Accounts without one, as in local development, use the address on
+ * the profile. Anybody can enter a stranger's address there.
  */
 
 /** Seeded by the development auth bypass; nobody reads these inboxes. */
@@ -14,6 +15,7 @@ const EMAIL_PATTERN = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
 export interface RecipientSource {
     email?: string | null;
+    emailVerifiedAt?: Date | null;
     profile?: { email?: string | null } | null;
 }
 
@@ -23,7 +25,8 @@ export function isDeliverableAddress(email?: string | null): email is string {
 }
 
 export function resolveRecipient(user?: RecipientSource | null): string | null {
-    for (const candidate of [user?.profile?.email, user?.email]) {
+    const candidates = user?.emailVerifiedAt ? [user.email] : [user?.profile?.email, user?.email];
+    for (const candidate of candidates) {
         if (isDeliverableAddress(candidate)) return candidate.trim();
     }
     return null;

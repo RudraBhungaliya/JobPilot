@@ -162,9 +162,6 @@ const EnvSchema = z.object({
   OPENAI_MODEL: z.string().default("gpt-4o-mini"),
 
   JWT_ACCESS_SECRET: z.string().optional(),
-  JWT_REFRESH_SECRET: z.string().optional(),
-  JWT_ACCESS_EXPIRES_IN: z.string().default("15m"),
-  JWT_REFRESH_EXPIRES_IN: z.string().default("7d"),
 }).superRefine((config, ctx) => {
   if (config.NODE_ENV === "production" && !process.env.CI && (
     config.DATABASE_URL.includes("localhost") ||
@@ -175,6 +172,14 @@ const EnvSchema = z.object({
   }
   if (config.NODE_ENV === "production" && ["jobpilot-super-secret-jwt-key-2026", "replace-with-a-secure-random-secret-key-at-least-32-chars"].includes(config.JWT_SECRET)) {
     ctx.addIssue({ code: "custom", path: ["JWT_SECRET"], message: "Set a unique JWT_SECRET in production." });
+  }
+  const smtp = config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS;
+  const resend = config.RESEND_API_KEY && (config.RESEND_FROM_EMAIL || config.EMAIL_FROM);
+  if (config.NODE_ENV === "production" && !process.env.CI && !smtp && !resend) {
+    ctx.addIssue({ code: "custom", path: ["RESEND_FROM_EMAIL"], message: "Configure email (SMTP_*, or RESEND_API_KEY with RESEND_FROM_EMAIL). Customers confirm their address and reset passwords by email." });
+  }
+  if (config.NODE_ENV === "production" && !process.env.CI && !process.env.WEB_URL?.startsWith("https://")) {
+    ctx.addIssue({ code: "custom", path: ["WEB_URL"], message: "Set WEB_URL to the public https:// address. Links in emails open it." });
   }
   if (config.NODE_ENV === "production" && !config.CORS_ORIGINS?.trim()) {
     ctx.addIssue({ code: "custom", path: ["CORS_ORIGINS"], message: "Set the allowed browser origins in CORS_ORIGINS for production." });
