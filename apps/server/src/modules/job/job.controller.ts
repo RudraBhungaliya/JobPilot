@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 
+import { isPublicUrl } from "../../core/net/public-url.js";
 import jobService from "./job.service.js";
 import {
     createJobSchema,
@@ -79,7 +80,7 @@ class JobController {
             const [stored, everyMatch, large, medium, inCategory, external, totalOpen] = await Promise.all([
                 liveAtsService.searchSources(EMPLOYER_SOURCES, accept ? input : { ...input, category, offset }, needed, accept),
                 countStored(), countStored("TIER_1_MNC"), countStored("TIER_2_UNICORN"), category === "REMOTE" ? countStored(category) : 0,
-                keyword && !filtered && page === 1 && !category ? jsearchSource.search(input) : Promise.resolve([]),
+                req.user && keyword && !filtered && page === 1 && !category ? jsearchSource.search(input) : Promise.resolve([]),
                 liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
             ]);
             const jobs = [...new Map([...external, ...stored].map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
@@ -212,6 +213,10 @@ class JobController {
         res: Response,
     ) {
         const data = createJobSchema.parse(req.body);
+        const company = await prisma.company.findFirst({ where: { id: data.companyId, userId: req.user.id }, select: { id: true } });
+        if (!company) return res.status(404).json({ success: false, message: "Company not found." });
+        // The browser of the server opens this address later.
+        if (!(await isPublicUrl(data.url))) return res.status(400).json({ success: false, message: "Enter the public address of the job." });
 
         const job = await jobService.createJob(
             req.user.id,

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, AppWindow, ArrowLeft, CheckCircle2, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
+import { RemoteBrowser } from "@/components/remote-browser";
 import { CheckpointQuestionField, needsAnswer, type CheckpointQuestion } from "@/components/checkpoint-question";
 
 interface Checkpoint {
@@ -14,6 +15,8 @@ interface Checkpoint {
   answers: Record<string, string>;
   questions: CheckpointQuestion[];
   liveBrowserAvailable: boolean;
+  /** The employer's page is shown here instead of in a window of its own. */
+  remoteBrowser: boolean;
   signIn: { domain: string; windowOpen: boolean; signedIn: boolean } | null;
 }
 
@@ -65,6 +68,7 @@ export default function CheckpointPage() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -127,7 +131,9 @@ export default function CheckpointPage() {
     setBusy(true);
     setError(null);
     try {
-      setMessage((await request("/live-browser", { method: "POST" })).message);
+      const opened = await request("/live-browser", { method: "POST" });
+      if (opened.remote) setRemoteOpen(true);
+      else setMessage(opened.message);
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The employer's page could not be opened.");
@@ -137,6 +143,11 @@ export default function CheckpointPage() {
   };
 
   const checkpoint = application?.checkpoint ?? null;
+  const showRemote = checkpoint?.remoteBrowser === true && WAITING.includes(status) && (remoteOpen || signIn?.windowOpen === true);
+  const closeRemote = useCallback(() => {
+    setRemoteOpen(false);
+    void load();
+  }, [load]);
   const questions = checkpoint?.questions ?? [];
   const incomplete = questions.some((question) => needsAnswer(question) && !answers[question.selector]?.trim());
   const isApproval = questions.some((question) => question.type === "approval");
@@ -155,7 +166,7 @@ export default function CheckpointPage() {
 
   return (
     <div className="min-h-screen bg-[#F5F5F7] font-sans text-[#1D1D1F]">
-      <main className="mx-auto max-w-2xl space-y-5 px-5 py-8">
+      <main className={`mx-auto space-y-5 px-5 py-8 ${showRemote ? "max-w-5xl" : "max-w-2xl"}`}>
         <Link href="/?tab=pipeline" className="inline-flex items-center gap-1.5 text-sm text-[#0071E3] hover:underline">
           <ArrowLeft className="h-4 w-4" aria-hidden /> Applications
         </Link>
@@ -200,6 +211,8 @@ export default function CheckpointPage() {
           </Notice>
         )}
 
+        {showRemote && <RemoteBrowser applicationId={id} site={signIn?.domain ?? application?.company?.name ?? "the employer"} onClosed={closeRemote} />}
+
         {application && WAITING.includes(status) && (
           <form onSubmit={submit} className="space-y-5 rounded-2xl border border-[#E5E7EB] bg-white p-6">
             <div>
@@ -220,7 +233,7 @@ export default function CheckpointPage() {
                     {signIn.signedIn
                       ? "You are signed in. JobPilot can continue."
                       : signIn.windowOpen
-                        ? "The sign-in window is open. Waiting for you to sign in."
+                        ? checkpoint?.remoteBrowser ? "Sign in on the page above." : "The sign-in window is open. Waiting for you to sign in."
                         : "Not signed in yet."}
                   </p>
                 </div>
@@ -254,9 +267,9 @@ export default function CheckpointPage() {
               </div>
             ) : (
               <div className="flex flex-wrap gap-3">
-                {checkpoint?.liveBrowserAvailable && (
+                {checkpoint?.liveBrowserAvailable && !showRemote && (
                   <button type="button" disabled={busy} className={signIn && !signIn.signedIn && !signIn.windowOpen ? PRIMARY : SECONDARY} onClick={() => void openEmployerPage()}>
-                    <AppWindow className="h-4 w-4" aria-hidden /> {signIn ? (signIn.windowOpen ? "Show sign-in window" : "Open sign-in window") : <>Open employer&apos;s page</>}
+                    <AppWindow className="h-4 w-4" aria-hidden /> {signIn ? (signIn.windowOpen ? "Show sign-in window" : checkpoint.remoteBrowser ? "Sign in" : "Open sign-in window") : <>Open employer&apos;s page</>}
                   </button>
                 )}
                 <button type="submit" disabled={busy || incomplete} className={signIn && !signIn.signedIn && !signIn.windowOpen ? SECONDARY : PRIMARY}>

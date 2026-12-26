@@ -34,6 +34,8 @@ export interface JwtPayload {
     userId: string;
     email: string;
     role: UserRole;
+    /** Compared with the user's current value, so old sessions can be ended. */
+    sessionVersion?: number;
 }
 
 export interface AuthTokens {

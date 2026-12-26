@@ -12,6 +12,18 @@ export class UnfillableFieldError extends Error {
 
 const ACTION_TIMEOUT = 5_000;
 
+/**
+ * A form embedded from another site is not drawn while it is outside the window,
+ * and Playwright then waits forever for it to stand still.
+ */
+export async function bringIntoView(control: Locator): Promise<void> {
+    try {
+        await control.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }), undefined, { timeout: ACTION_TIMEOUT });
+    } catch {
+        // The action itself reports what is wrong with the field.
+    }
+}
+
 async function choose(control: Locator, native: boolean): Promise<void> {
     if (native) {
         // Styled inputs are covered by their label, so a plain click can miss.
@@ -102,6 +114,7 @@ async function acceptSuggestion(page: FormPage, field: FormField, answer: string
 export async function fillField(page: FormPage, field: FormField, answer: string): Promise<string> {
     const control = page.locator(field.selector).first();
     const options = field.options ?? [];
+    await bringIntoView(options[0]?.selector ? page.locator(options[0].selector).first() : control);
 
     switch (field.type) {
         case "radio":

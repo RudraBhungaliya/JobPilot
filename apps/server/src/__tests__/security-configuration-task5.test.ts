@@ -5,7 +5,7 @@ import { generateAccessToken } from "../modules/auth/auth.tokens.js";
 import providerFactory from "../core/llm/provider.factory.js";
 import geminiProvider from "../core/llm/gemini.provider.js";
 import openaiProvider from "../core/llm/openai.provider.js";
-import { isDatabaseConnected } from "@jobpilot/database";
+import { isDatabaseConnected, prisma } from "@jobpilot/database";
 
 test("Task 5: Security & Configuration Verification Suite", async (t) => {
   await t.test("1. Production Authentication Guard strictly blocks dev auth in production", async () => {
@@ -35,6 +35,9 @@ test("Task 5: Security & Configuration Verification Suite", async (t) => {
 
       // Case C: Valid signed JWT token in production -> must authenticate successfully
       let caughtErrorC: any = null;
+      // A session belongs to an account that exists.
+      await prisma.user.upsert({ where: { id: "u-prod-candidate-123" }, update: {}, create: { id: "u-prod-candidate-123", email: "candidate.real@jobpilot.io", password: "x" } });
+      t.after(() => prisma.user.delete({ where: { id: "u-prod-candidate-123" } }));
       const validToken = generateAccessToken({
         userId: "u-prod-candidate-123",
         email: "candidate.real@jobpilot.io",

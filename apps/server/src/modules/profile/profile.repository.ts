@@ -111,11 +111,11 @@ class ProfileRepository {
         return prisma.$transaction(async (tx) => {
             // Two uploads at once would otherwise both add the same entries.
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`profile:${userId}`}))`;
-            const existing = await tx.profile.findUnique({ where: { userId }, include: { skills: true, experiences: true, educations: true, profileLinks: true } });
+            const existing = await tx.profile.findUnique({ where: { userId }, include: { skills: true, experiences: true, educations: true, profileLinks: true, profileProjects: true, certifications: true, languages: true } });
             const links = present({ github: data.github, linkedin: data.linkedin, portfolio: data.portfolio, leetcode: data.leetcode, codeforces: data.codeforces });
             const fields = present({
                 firstName: data.firstName, middleName: data.middleName, lastName: data.lastName, email: data.email, phone: data.phone,
-                city: data.city, state: data.state, country: data.country, summary: data.summary,
+                city: data.city, state: data.state, country: data.country, zipCode: data.zipCode, address: existing?.address ? undefined : data.address, summary: data.summary,
                 currentTitle: data.currentTitle, currentCompany: data.currentCompany,
                 yearsOfExperience: data.yearsOfExperience ?? (existing?.yearsOfExperience == null ? yearsFromHistory(data.experiences) : undefined),
                 ...links,
@@ -161,6 +161,29 @@ class ProfileRepository {
                 } else {
                     await tx.profileEducation.create({ data: { ...values, degree: row.degree, institution: row.institution, profileId } });
                 }
+            }
+
+            const ownProjects = [...(existing?.profileProjects ?? [])];
+            // "DeployDock" and "DeployDock: Cloud Deployment Platform" are one project.
+            const projectName = (title: string) => plain(title.split(/[:|(–—]|\s-\s/)[0]!) || plain(title);
+            for (const row of data.projects ?? []) {
+                const match = ownProjects.find((project) => projectName(project.title) === projectName(row.title));
+                if (match) {
+                    ownProjects.splice(ownProjects.indexOf(match), 1);
+                    await tx.profileProject.update({ where: { id: match.id }, data: present(row) });
+                } else {
+                    await tx.profileProject.create({ data: { ...present(row), title: row.title, profileId } });
+                }
+            }
+            for (const row of data.certifications ?? []) {
+                const match = existing?.certifications.find((certification) => plain(certification.name) === plain(row.name));
+                if (match) await tx.profileCertification.update({ where: { id: match.id }, data: present(row) });
+                else await tx.profileCertification.create({ data: { ...present(row), name: row.name, profileId } });
+            }
+            for (const row of data.languages ?? []) {
+                const match = existing?.languages.find((language) => plain(language.name) === plain(row.name));
+                if (match) await tx.profileLanguage.update({ where: { id: match.id }, data: present(row) });
+                else await tx.profileLanguage.create({ data: { ...present(row), name: row.name, profileId } });
             }
 
             for (const [key, url] of Object.entries(links) as Array<[keyof typeof LINK_LABELS, string]>) {

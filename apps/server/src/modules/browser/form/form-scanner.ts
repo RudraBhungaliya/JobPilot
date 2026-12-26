@@ -338,6 +338,9 @@ export async function findFormRoot(page: Page): Promise<{ root: FormPage; fields
     let best: { root: FormPage; fields: FormField[] } = { root: page, fields: await scanFields(page) };
     for (const frame of page.frames()) {
         if (frame === page.mainFrame() || NOT_A_FORM_FRAME.test(frame.url())) continue;
+        // A form in a tab that is not open yet cannot be filled in.
+        const visible = await frame.frameElement().then((element) => element.isVisible()).catch(() => false);
+        if (!visible) continue;
         const fields = await scanFields(frame).catch((): FormField[] => []);
         if (fields.length > best.fields.length) best = { root: frame, fields };
     }
