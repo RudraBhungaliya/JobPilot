@@ -660,7 +660,8 @@ A CI/CD pipeline is configured in [`.github/workflows/ci.yaml`](.github/workflow
 - To give the local account a real sign-in: `pnpm --filter @jobpilot/server account:claim you@example.com`.
 - In production the server refuses to start without `JWT_SECRET`, `CORS_ORIGINS`, an `https://` `WEB_URL` and working email settings.
 - Attempt limits are kept in memory, so run one API process, or give `express-rate-limit` a shared store first.
-- The window for signing in to an employer's site opens on the computer that runs the API. Customers of a hosted installation cannot see it.
+- Customers sign in to employers' sites inside JobPilot: the page runs in a browser on the server, shown as pictures, and their clicks and keys are passed on without being stored. `REMOTE_BROWSER=true` turns this on in development, where a window opens otherwise. `REMOTE_BROWSER_MAX` limits how many are open at once.
+- Some employers, Workday among them, ask server browsers to prove that a person is there, and may refuse them. JobPilot leaves that check to the customer.
 
 ### Production Deployment Considerations
 

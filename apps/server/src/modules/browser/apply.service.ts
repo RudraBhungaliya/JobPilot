@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from "playwright";
 import browserPool from "./browser.manager.js";
 import browserSessions from "./browser-session.service.js";
+import { REMOTE_VIEWPORT, capture, keepOutOfPrivateNetwork, perform, type FocusedField, type RemoteInput } from "./remote-browser.js";
 import { getEnv } from "../../config/env.js";
 import { findFormRoot } from "./form/form-scanner.js";
 import { readSignInState, type SignInState } from "./form/page-state.js";
@@ -26,6 +27,8 @@ interface HeldPage extends OpenPage {
 /** A one-time code belongs to the page that asked for it, and an approval to the form that was filled in, so that page stays open. */
 const HOLD_PAGE_MS = 10 * 60_000;
 const HOLD_LIVE_MS = 30 * 60_000;
+/** After the last thing that the candidate did in a window on the server. */
+const HOLD_REMOTE_MS = 15 * 60_000;
 const SIGN_IN_POLL_MS = 1_000;
 
 /** "careers.example.com" and "login.example.com" belong to the same site. */
@@ -35,6 +38,8 @@ export class LiveBrowserUnavailableError extends Error {}
 
 class ApplyService {
     private readonly held = new Map<string, HeldPage>();
+    /** Windows that are starting and not held yet. */
+    private opening = 0;
 
     async applyWithAdapter(context: ATSExecutionContext): Promise<ATSExecutionResult> {
         const adapter = atsAdapterFactory.getAdapterForUrl(context.url);
@@ -77,12 +82,11 @@ class ApplyService {
     }
 
     /**
-     * Opens the employer's page in a visible window on this computer, so that
-     * the candidate can sign in or solve a challenge. The application then
-     * continues in the same window.
+     * Opens the employer's page for the candidate, so that they can sign in or
+     * solve a challenge: in a window on this computer, or shown inside JobPilot
+     * when it runs on a server. The application then continues on the same page.
      */
     async openLiveBrowser(input: { userId: string; applicationId: string; jobUrl: string; url: string; signIn?: boolean }): Promise<void> {
-        if (!this.canOpenLiveBrowser()) throw new LiveBrowserUnavailableError("A browser window can only be opened when JobPilot runs on your own computer.");
         const existing = this.held.get(input.applicationId);
         if (existing?.live) {
             const current = existing.context.pages().at(-1);
@@ -93,11 +97,15 @@ class ApplyService {
             // On a Mac the browser keeps running after its last window is closed.
             this.take(input.applicationId);
         }
+        const remote = this.isRemote();
+        if (remote) await this.makeRoom(input.userId);
         const { chromium } = await import("playwright");
-        const browser = await chromium.launch({ headless: getEnv().NODE_ENV === "test" });
+        this.opening++;
+        const browser = await chromium.launch({ headless: remote || getEnv().NODE_ENV === "test" }).finally(() => { this.opening--; });
         const openedAt = new Date();
         try {
-            const context = await browser.newContext({ storageState: await browserSessions.load(input.userId, input.jobUrl) ?? undefined, viewport: null });
+            const context = await browser.newContext({ storageState: await browserSessions.load(input.userId, input.jobUrl) ?? undefined, viewport: remote ? REMOTE_VIEWPORT : null, acceptDownloads: !remote });
+            if (remote && getEnv().NODE_ENV !== "test") await keepOutOfPrivateNetwork(context);
             let page = await context.newPage();
             await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
             // The employer asks for the account only after "Apply", so go there right away.
@@ -174,8 +182,41 @@ class ApplyService {
         return state === "signed_in";
     }
 
-    canOpenLiveBrowser(): boolean {
-        return getEnv().NODE_ENV !== "production";
+    /** On a server nobody sees a window, so the page is shown inside JobPilot. */
+    isRemote(): boolean {
+        return getEnv().NODE_ENV === "production" || getEnv().REMOTE_BROWSER;
+    }
+
+    /** One window per candidate, and no more than the server can carry. */
+    private async makeRoom(userId: string): Promise<void> {
+        for (const [id, held] of this.held) {
+            if (held.live && held.userId === userId) await this.take(id)?.close();
+        }
+        const open = [...this.held.values()].filter((held) => held.live).length + this.opening;
+        if (open >= getEnv().REMOTE_BROWSER_MAX) throw new LiveBrowserUnavailableError("Too many people are signing in right now. Please try again in a few minutes.");
+    }
+
+    /** The page that this candidate has open on the server. */
+    private remotePage(userId: string, applicationId: string): Page | null {
+        const held = this.held.get(applicationId);
+        return held?.live && held.userId === userId && this.isRemote() ? held.context.pages().at(-1) ?? null : null;
+    }
+
+    async captureRemote(userId: string, applicationId: string): Promise<Buffer | null> {
+        const page = this.remotePage(userId, applicationId);
+        return page && capture(page);
+    }
+
+    /** `undefined` when the page is not open any more. */
+    async performRemote(userId: string, applicationId: string, input: RemoteInput): Promise<FocusedField | undefined> {
+        const page = this.remotePage(userId, applicationId);
+        if (!page) return undefined;
+        this.held.get(applicationId)?.timer.refresh();
+        return perform(page, input);
+    }
+
+    async closeRemote(userId: string, applicationId: string): Promise<void> {
+        if (this.remotePage(userId, applicationId)) await this.take(applicationId)?.close();
     }
 
     isHeld(applicationId: string): boolean {
@@ -206,7 +247,7 @@ class ApplyService {
         const timer = setTimeout(() => {
             const expired = this.take(applicationId);
             void expired?.close().catch(() => {});
-        }, open.live ? HOLD_LIVE_MS : HOLD_PAGE_MS);
+        }, !open.live ? HOLD_PAGE_MS : this.isRemote() ? HOLD_REMOTE_MS : HOLD_LIVE_MS);
         timer.unref();
         this.held.set(applicationId, { ...open, userId, timer });
     }

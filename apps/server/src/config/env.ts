@@ -70,6 +70,19 @@ const EnvSchema = z.object({
     .enum(["new", "true", "false"])
     .default("new"),
 
+  /** Shows the employer's page inside JobPilot instead of in a window. Always on in production. */
+  REMOTE_BROWSER: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
+
+  /** Candidates who can have such a page open at the same time. Each needs a browser. */
+  REMOTE_BROWSER_MAX: z
+    .string()
+    .default("5")
+    .transform((v) => Number(v))
+    .pipe(z.number().int().min(1).max(100)),
+
   PROXY_URL: z.string().optional(),
 
   JSEARCH_API_KEY: z.string().optional(),
