@@ -38,12 +38,6 @@ export const loginSchema = z.object({
         .min(1, "Password is required"),
 });
 
-export const refreshTokenSchema = z.object({
-    refreshToken: z
-        .string()
-        .min(1, "Refresh token is required"),
-});
-
 export const forgotPasswordSchema = z.object({
     email: z
         .string()
@@ -77,6 +71,13 @@ export const resetPasswordSchema = z.object({
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
-export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export const verifyEmailSchema = z.object({ token: z.string().min(1, "The link is incomplete.") });
+
+export const changePasswordSchema = z.object({
+    currentPassword: z.string().min(1, "Enter your current password."),
+    password: registerSchema.shape.password,
+});
+
+export const deleteAccountSchema = z.object({ password: z.string().min(1, "Enter your password.") });

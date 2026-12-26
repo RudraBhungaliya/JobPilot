@@ -54,6 +54,8 @@ export interface UpdateEmailInput {
     candidateName: string;
     title: string;
     message: string;
+    /** The button. Opens JobPilot when it is left out. */
+    action?: { label: string; url: string };
     userId?: string;
     idempotencyKey?: string;
     dedupeWindowMs?: number;
@@ -459,7 +461,7 @@ class EmailService {
             greetingName: input.candidateName || "there",
             paragraphs: [input.message],
             accent: "#2563eb",
-            action: { label: "Open JobPilot", url: getWebUrl() },
+            action: input.action ?? { label: "Open JobPilot", url: getWebUrl() },
         });
         return this.toResult(
             await this.deliver({ to: input.to, ...email, userId: input.userId, idempotencyKey: input.idempotencyKey, dedupeWindowMs: input.dedupeWindowMs }),
