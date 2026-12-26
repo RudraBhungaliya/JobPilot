@@ -135,12 +135,12 @@ export async function isPostingClosed(page: Page): Promise<boolean> {
 
 export type ButtonKind = "submit" | "next" | "apply";
 
-const BUTTONS = 'button:visible, input[type="submit"]:visible, input[type="button"]:visible, [role="button"]:visible, a:visible';
+const BUTTONS = 'button:visible, input[type="submit"]:visible, input[type="button"]:visible, [role="button"]:visible, [role="tab"]:visible, a:visible';
 const NOT_THESE = /linkedin|indeed|google|facebook|apple|seek|dropbox|sign ?in|log ?in|draft|later|cancel|back|previous|share|alert|referral|refer a|upload|attach|autofill|similar|search|filter|how to|view all/i;
 const KINDS: Record<ButtonKind, RegExp> = {
     submit: /^(submit( (my |your )?application)?|send( my| your)? application|complete (my |your )?application|finish( application)?|apply( now)?|submit and apply|confirm and submit)$/i,
     next: /^(next( step| page)?|continue( application| to .{1,30})?|save (and|&) (continue|next)|proceed|review( application| (and|&) submit)?)$/i,
-    apply: /^(apply( now| here| manually| online| today)?|apply (for|to) (this |the )?(job|role|position|opening)|apply on company (site|website)|start (your )?application|i'?m interested|begin application|continue application)$/i,
+    apply: /^(apply( now| here| manually| online| today)?|apply (for|to) (this |the )?(job|role|position|opening)|apply on company (site|website)|start (your )?application|i'?m interested|begin application|continue application|application( form)?)$/i,
 };
 
 /** Finds a button by its meaning. Third-party "Apply with…" buttons are never used. */

@@ -12,6 +12,8 @@ import type {
     HumanActionAnswers,
 } from "./human-action.types.js";
 
+const CLOSED_STATUSES = new Set<string>(["ARCHIVED", "WITHDRAWN", "SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "REJECTED"]);
+
 class HumanActionService {
     /**
      * Called by apply.node when required fields cannot be filled.
@@ -29,6 +31,12 @@ class HumanActionService {
                 { applicationId: input.applicationId, userId: input.userId },
                 "HumanActionService: Referenced application record not found in database; cannot create HumanAction",
             );
+            return null;
+        }
+
+        // The candidate removed it, or it was sent already: a late pause must not bring it back.
+        if (CLOSED_STATUSES.has(app.status)) {
+            logger.warn({ applicationId: input.applicationId, status: app.status }, "HumanActionService: Application is closed; no question was asked");
             return null;
         }
 

@@ -105,6 +105,8 @@ class PlannerService {
             const response =
                 await aiTool.generate(
                     prompt,
+                    // The rules below decide just as well, so a slow answer is not worth the wait.
+                    { fast: true, timeoutMs: 10_000 },
                 );
 
             if (response && response.trim()) {
