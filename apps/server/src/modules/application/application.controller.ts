@@ -1,5 +1,6 @@
 import { prisma } from "@jobpilot/database";
 import logger from "../../core/logger/logger.js";
+import { remoteInputSchema } from "../browser/remote-browser.js";
 import applyService, { LiveBrowserUnavailableError } from "../browser/apply.service.js";
 import checkpoints from "./application-checkpoint.service.js";
 import type { Request, Response } from "express";
@@ -108,7 +109,8 @@ class ApplicationController {
             questions: pending?.questions ?? [],
             signIn: checkpoint?.kind === "sign_in" && jobUrl ? await applyService.describeSignIn({ userId, applicationId, jobUrl }) : null,
             // Before the form is opened there is nothing to show in a window.
-            liveBrowserAvailable: checkpoint !== null && applyService.canOpenLiveBrowser(),
+            liveBrowserAvailable: checkpoint !== null,
+            remoteBrowser: applyService.isRemote(),
         };
     }
 
@@ -363,12 +365,38 @@ class ApplicationController {
         const checkpoint = await checkpoints.load(id);
         try {
             await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url, signIn: checkpoint?.kind === "sign_in" });
-            return res.status(200).json({ success: true, message: "The employer's page is open in a new browser window." });
+            return res.status(200).json({ success: true, remote: applyService.isRemote(), message: applyService.isRemote() ? "The employer's page is open." : "The employer's page is open in a new browser window." });
         } catch (error) {
             const unavailable = error instanceof LiveBrowserUnavailableError;
             if (!unavailable) logger.error("Live browser could not be opened", { applicationId: id, error: String(error).slice(0, 300) });
-            return res.status(unavailable ? 409 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened." });
+            return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened." });
         }
+    }
+
+    /** What the employer's page looks like now. */
+    async liveBrowserFrame(req: Request, res: Response) {
+        const picture = await applyService.captureRemote(req.user.id, String(req.params.id)).catch(() => undefined);
+        // The page is loading or closing; the next request shows more.
+        if (picture === undefined) return res.status(204).end();
+        if (picture === null) return res.status(404).json({ success: false, message: "The employer's page is closed." });
+        return res.set("Cache-Control", "no-store").type("jpeg").send(picture);
+    }
+
+    async liveBrowserInput(req: Request, res: Response) {
+        const input = remoteInputSchema.parse(req.body);
+        try {
+            const focused = await applyService.performRemote(req.user.id, String(req.params.id), input);
+            if (focused === undefined) return res.status(404).json({ success: false, message: "The employer's page is closed." });
+            return res.json({ success: true, focused });
+        } catch {
+            // The message of the browser could repeat what was typed.
+            return res.status(502).json({ success: false, message: "The employer's page did not react. Please try again." });
+        }
+    }
+
+    async closeLiveBrowser(req: Request, res: Response) {
+        await applyService.closeRemote(req.user.id, String(req.params.id));
+        return res.status(204).end();
     }
 
     async delete(

@@ -3,7 +3,7 @@ import type { Locator, Page } from "playwright";
 import logger from "../../../core/logger/logger.js";
 import { normalizeLabel } from "../../browser/form/answer-matching.js";
 import { AnswerResolver, type AnswerSource } from "../../browser/form/answer-resolver.js";
-import { fillField, UnfillableFieldError } from "../../browser/form/field-filler.js";
+import { bringIntoView, fillField, UnfillableFieldError } from "../../browser/form/field-filler.js";
 import { findFormRoot, scanFields, type FormField, type FormPage } from "../../browser/form/form-scanner.js";
 import {
     asksForPassword, detectHumanVerification, detectSignIn, findButton, isPostingClosed, OTP_SELECTOR, waitForContent, type HumanVerification,
@@ -102,6 +102,7 @@ class FormTool {
             // A "Sign in" link in the header of a job page does not stand in the way.
             if (await asksForPassword(active)) break;
             const popup = active.context().waitForEvent("page", { timeout: 2_500 }).catch(() => null);
+            await bringIntoView(apply);
             await apply.click({ timeout: 5_000 }).catch(() => {});
             active = (await popup) ?? active;
         }
@@ -174,6 +175,7 @@ class FormTool {
     async submit(page: FormPage): Promise<void> {
         const button = await findButton(page, "submit");
         if (!button) throw new Error("Application submit button not found.");
+        await bringIntoView(button);
         await button.click();
     }
 
@@ -337,6 +339,7 @@ class FormTool {
             if (waiting) return waiting;
 
             const before = await submissionVerificationTool.readText(page).catch(() => "");
+            await bringIntoView(submit);
             await progress(step, true);
             await submit.click({ timeout: 10_000 });
             const outcome = await this.awaitOutcome(page, before, options.submitWaitMs ?? SUBMIT_WAIT_MS);
@@ -383,6 +386,7 @@ class FormTool {
         const signature = (list: FormField[]) => list.map((field) => `${field.type}:${field.label}`).join("|");
         const url = page.url();
         const text = await page.locator("body").innerText().catch(() => "");
+        await bringIntoView(next);
         await next.click({ timeout: 10_000 });
         let current = fields;
         for (let waited = 0; waited < 10_000; waited += 500) {

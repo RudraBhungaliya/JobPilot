@@ -25,7 +25,7 @@ class ResumeController {
             const result = await resumeService.parseFile(file.path, file.originalname);
             return res.status(200).json({ success: true, data: result });
         } catch (err: any) {
-            return res.status(500).json({ success: false, message: err.message || "Failed to parse resume file." });
+            return res.status(err instanceof AppError ? err.statusCode : 500).json({ success: false, message: err.message || "Failed to parse resume file." });
         } finally {
             await fs.unlink(file.path).catch(() => undefined);
         }
@@ -38,7 +38,7 @@ class ResumeController {
         if (!file) {
             return res.status(400).json({
                 success: false,
-                message: "Upload a resume as a PDF, DOCX or TXT file.",
+                message: "Upload a resume as a PDF, DOCX, TXT or image file.",
             });
         }
 
@@ -48,8 +48,9 @@ class ResumeController {
         } catch (error) {
             // Without a stored resume nothing refers to the file any more.
             await fs.unlink(file.path).catch(() => undefined);
-            const message = error instanceof AppError ? error.message : "The file could not be read. Upload a PDF, DOCX or TXT file with selectable text.";
-            return res.status(422).json({ success: false, message });
+            // Anything else, such as a database error, is not the fault of the file.
+            if (!(error instanceof AppError)) throw error;
+            return res.status(error.statusCode).json({ success: false, message: error.message });
         }
 
         const extracted = await resumeParserService.parseText(resume.extractedText ?? "");

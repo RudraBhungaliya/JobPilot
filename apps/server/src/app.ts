@@ -6,8 +6,8 @@ import cookieParser from "cookie-parser";
 
 import routes from "./routes/index.js";
 import errorMiddleware from "./middleware/error.middleware.js";
+import { requireDatabase } from "./middleware/database.middleware.js";
 import { authRoutes } from "./modules/auth/index.js";
-import userRoutes from "./modules/user/index.js";
 import jobRoutes from "./modules/job/index.js";
 import companyRoutes from "./modules/company/index.js";
 import resumeRoutes from "./modules/resume/index.js";
@@ -36,6 +36,8 @@ if (process.env.NODE_ENV !== "test") {
 
 
 const app = express();
+// The web app and a reverse proxy on this machine pass on the address of the visitor.
+app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
 
 const corsOrigins = getEnv().CORS_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean)
     ?? ["http://localhost:3000"];
@@ -43,12 +45,16 @@ app.use(cors({ origin: corsOrigins, credentials: true }));
 app.use(helmet());
 app.use(compression());
 app.use(cookieParser());
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ extended: true, limit: "50mb" }));
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+
+app.use("/api/v1/health", healthRoutes);
+app.use("/health", healthRoutes);
+// Everything below reads or writes the database.
+app.use("/api/v1", requireDatabase);
 
 app.use("/api/v1", routes);
 app.use("/api/v1/auth", authRoutes);
-app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/jobs", jobRoutes);
 app.use("/api/v1/companies", companyRoutes);
 app.use("/api/v1/resumes", resumeRoutes);
@@ -64,8 +70,6 @@ app.use("/api/v1/audit", auditRouter);
 app.use("/api/v1/events", eventsRouter);
 app.use("/api/v1/crawler", crawlerRoutes);
 app.use("/api/v1/analytics", analyticsRouter);
-app.use("/api/v1/health", healthRoutes);
-app.use("/health", healthRoutes);
 
 
 app.get("/", (req, res) => {

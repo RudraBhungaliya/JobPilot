@@ -1,5 +1,5 @@
 import { Router } from "express";
-import authMiddleware from "../auth/auth.middleware.js";
+import authMiddleware, { requireAdmin } from "../auth/auth.middleware.js";
 import loopController from "./loop.controller.js";
 
 const router = Router();
@@ -8,7 +8,8 @@ router.use(authMiddleware);
 
 router.post("/", loopController.create);
 router.get("/", loopController.getAll);
-router.post("/execute-due", loopController.runDue);
+// Runs the loops of every customer, so it is not for customers.
+router.post("/execute-due", requireAdmin, loopController.runDue);
 router.get("/engine/status", loopController.getEngineStatus);
 router.get("/:id", loopController.getById);
 router.patch("/:id", loopController.update);

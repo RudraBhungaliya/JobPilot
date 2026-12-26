@@ -206,7 +206,7 @@ flowchart TD
 | **Queue & Concurrency** | Bottleneck 2.19.5, PostgreSQL Queue | Distributed rate limiting, per-company delay windows, exponential backoff |
 | **Email Gateway** | Resend 4.1.2, Nodemailer 10.0 | Transactional notifications and human-intervention alerts |
 | **Real-Time Streaming** | Server-Sent Events (SSE) | Unidirectional event broadcast via EventEmitter to web client |
-| **Document Processing** | `pdf-parse`, `mammoth` | Parsing and structured extraction of PDF and DOCX resumes |
+| **Document Processing** | `pdfjs-dist`, `mammoth` | Parsing and structured extraction of PDF and DOCX resumes |
 | **Security & Middleware** | Helmet 8.3, Cookie-Parser, CORS, JWT | Security headers, scoped cookies, access/refresh tokens |
 | **Logging & Diagnostics** | Pino 10.3, Pino-Http | Structured JSON logging with trace context |
 | **Testing Framework** | Node.js Test Runner (`node:test`, `tsx`) | Native TypeScript regression and acceptance testing |
@@ -227,7 +227,7 @@ flowchart TD
 ### 5.2. Resume Parser & Profile Service (`apps/server/src/modules/resume`, `profile`)
 - **Responsibility**: Manages candidate profile data, work history, skill taxonomies, and resume files.
 - **Key Operations**:
-  - Ephemeral and persistent text extraction from PDF (`pdf-parse`) and DOCX (`mammoth`).
+  - Ephemeral and persistent text extraction from PDF (`pdfjs-dist`) and DOCX (`mammoth`).
   - Syncs candidate profile updates bidirectionally when resolved in checkpoints.
   - Generates normalized candidate contexts for prompt injection and browser auto-fill.
 - **Dependencies**: Multer file upload handler, PostgreSQL (`Profile`, `Resume`).
@@ -653,6 +653,16 @@ A CI/CD pipeline is configured in [`.github/workflows/ci.yaml`](.github/workflow
 - **Full Monorepo Builds**: Verifies type safety and bundles both `@jobpilot/server` and `@jobpilot/web`.
 - **Regression Suite**: Executes the complete backend test suite before allowing merges to `main`.
 
+### Accounts and sign-in
+
+- Customers sign up with an email address, confirm it, and stay signed in with an HttpOnly cookie for `JWT_EXPIRES_IN`. Changing the password ends every other session.
+- `DEV_AUTH_ENABLED=true` uses one local account without a sign-in. It is ignored in production, and the API then only accepts connections from the same computer.
+- To give the local account a real sign-in: `pnpm --filter @jobpilot/server account:claim you@example.com`.
+- In production the server refuses to start without `JWT_SECRET`, `CORS_ORIGINS`, an `https://` `WEB_URL` and working email settings.
+- Attempt limits are kept in memory, so run one API process, or give `express-rate-limit` a shared store first.
+- Customers sign in to employers' sites inside JobPilot: the page runs in a browser on the server, shown as pictures, and their clicks and keys are passed on without being stored. `REMOTE_BROWSER=true` turns this on in development, where a window opens otherwise. `REMOTE_BROWSER_MAX` limits how many are open at once.
+- Some employers, Workday among them, ask server browsers to prove that a person is there, and may refuse them. JobPilot leaves that check to the customer.
+
 ### Production Deployment Considerations
 
 1. **Database Migrations**: In production environments, never run `pnpm db:push`. Instead, execute `pnpm db:migrate:deploy` as part of your deployment release step.
@@ -671,7 +681,7 @@ JobPilot uses the native Node.js test runner combined with `tsx` for high-speed,
 ### Running Test Suites
 
 ```bash
-# The tests write to DATABASE_URL, so point it at a separate database
+# Uses a database of its own, "<name>_test", and never the one you work with
 pnpm test
 
 # Run a specific test suite

@@ -12,6 +12,7 @@ export function isUploadedResume(resume: Pick<Resume, "fileUrl"> | null | undefi
 /** The preferred resume when it is a real file, otherwise the newest one that is. */
 export async function findUploadedResume(userId: string, preferredId?: string | null): Promise<Resume | null> {
     const resumes = await prisma.resume.findMany({ where: { userId }, orderBy: { updatedAt: "desc" } });
-    const uploaded = resumes.filter(isUploadedResume);
+    // A photo fills in the profile, but employers accept only documents.
+    const uploaded = resumes.filter((resume) => isUploadedResume(resume) && !/\.(png|jpe?g|webp)$/i.test(resume.fileUrl ?? ""));
     return uploaded.find((resume) => resume.id === preferredId) ?? uploaded[0] ?? null;
 }

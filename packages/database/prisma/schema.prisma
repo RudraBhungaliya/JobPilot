@@ -32,6 +32,11 @@ model User {
   email    String @unique
   password String
 
+  // Nobody signs in before they have shown that the address is theirs.
+  emailVerifiedAt DateTime?
+  // Raised when the password changes, which ends every earlier session.
+  sessionVersion  Int       @default(0)
+
   role    UserRole @default(USER)
   profile Profile?
 

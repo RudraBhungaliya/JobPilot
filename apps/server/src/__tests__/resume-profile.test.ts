@@ -65,7 +65,7 @@ test("reads a compact resume with the dates beside the employer", async () => {
     assert.equal(data.portfolio, undefined);
     assert.equal(data.yearsOfExperience, undefined, "not stated");
     assert.deepEqual(data.educations, [{
-        institution: "Example Energy University (EEU), Gandhinagar, Gujarat", degree: "Bachelor of Technology", fieldOfStudy: "Computer Science & Engineering",
+        institution: "Example Energy University (EEU)", degree: "Bachelor of Technology", fieldOfStudy: "Computer Science & Engineering",
         grade: "8.48 / 10", startDate: "2024-01-01T00:00:00.000Z", endDate: "2099-01-01T00:00:00.000Z", currentlyStudying: true,
     }]);
     assert.equal(data.experiences.length, 1);

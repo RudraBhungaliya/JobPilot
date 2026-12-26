@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ShieldAlert,
@@ -53,6 +54,7 @@ export function InterventionsHub({
   onRefresh,
   onOpenDirectCheckpoint,
 }: InterventionsHubProps) {
+  const router = useRouter();
   const [filterType, setFilterType] = useState<string>("ALL");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ id: string; text: string; failed: boolean } | null>(null);
@@ -69,15 +71,19 @@ export function InterventionsHub({
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || "Something went wrong. Please try again.");
       setNotice({ id, text: result.message, failed: false });
-      return true;
+      return result as { remote?: boolean };
     } catch (cause) {
       setNotice({ id, text: cause instanceof Error ? cause.message : "Something went wrong. Please try again.", failed: true });
-      return false;
+      return null;
     } finally {
       setBusyId(null);
     }
   };
-  const openSignIn = (id: string) => send(id, "live-browser");
+  const openSignIn = async (id: string) => {
+    const result = await send(id, "live-browser");
+    // The page itself is shown next to the questions of the application.
+    if (result?.remote) router.push(`/checkpoint/${encodeURIComponent(id)}`);
+  };
   const continueAutomation = async (id: string) => {
     if (await send(id, "resolve-checkpoint", { answers: { sign_in: "done" } })) onRefresh?.();
   };
