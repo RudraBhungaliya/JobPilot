@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import { expensiveLimit } from "../../middleware/rate-limit.middleware.js";
 import authMiddleware, { optionalAuthMiddleware } from "../auth/auth.middleware.js";
 import applicationController from "./application.controller.js";
 import humanActionRouter from "../human-action/human-action.routes.js";
@@ -91,7 +92,10 @@ router.post(
     ),
 );
 
-router.post("/:id/live-browser", applicationController.openLiveBrowser.bind(applicationController));
+router.post("/:id/live-browser", expensiveLimit, applicationController.openLiveBrowser.bind(applicationController));
+router.delete("/:id/live-browser", applicationController.closeLiveBrowser);
+router.get("/:id/live-browser/frame", applicationController.liveBrowserFrame);
+router.post("/:id/live-browser/input", applicationController.liveBrowserInput);
 
 router.delete(
     "/:id",

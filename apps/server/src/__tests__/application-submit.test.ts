@@ -281,6 +281,49 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
         assert.deepEqual(forms.submissions.at(-1)!.fields.first, ["Asha"]);
     });
 
+    await t.test("on a server the candidate signs in on a picture of the page, and nobody else can", async () => {
+        await prisma.browserSession.deleteMany({ where: { userId } });
+        const remote = t.mock.method(applyService, "isRemote", () => true);
+        try {
+            const id = await start("/gated");
+            const url = `${forms.url}/gated`;
+            await applyService.openLiveBrowser({ userId, applicationId: id, jobUrl: url, url: (await read(id)).checkpoint!.url, signIn: true });
+            const { page } = (applyService as any).held.get(id);
+            const click = async (selector: string) => {
+                const box = await page.locator(selector).boundingBox();
+                const { width, height } = page.viewportSize();
+                return applyService.performRemote(userId, id, { type: "click", x: (box.x + box.width / 2) / width, y: (box.y + box.height / 2) / height });
+            };
+
+            const picture = await applyService.captureRemote(userId, id);
+            assert.deepEqual([...picture!.subarray(0, 2)], [0xff, 0xd8], "a JPEG picture");
+            assert.equal(await applyService.captureRemote("someone-else", id), null);
+            assert.equal(await applyService.performRemote("someone-else", id, { type: "text", text: "x" }), undefined);
+            await applyService.closeRemote("someone-else", id);
+            assert.ok(applyService.isHeld(id), "another customer cannot close it");
+
+            // A dropdown opens outside the picture, so its choices are sent.
+            await page.evaluate(() => { document.body.insertAdjacentHTML("beforeend", "<select id=country><option value=a>A</option><option value=b>B</option></select>"); });
+            const list = await click("#country");
+            assert.equal(list?.kind === "select" && list.options.length, 2);
+            await applyService.performRemote(userId, id, { type: "select", value: "b" });
+            assert.equal(await page.inputValue("#country"), "b");
+
+            assert.deepEqual(await click("[name=pw]"), { kind: "password" });
+            await applyService.performRemote(userId, id, { type: "text", text: "only-the-candidate-knowx" });
+            await applyService.performRemote(userId, id, { type: "key", key: "Backspace" });
+            await applyService.performRemote(userId, id, { type: "text", text: "s" });
+            await click("button");
+            const deadline = Date.now() + 15_000;
+            while (!(await browserSessions.isSignedIn(userId, url)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+            const done = await act(id, { sign_in: "done" });
+            assert.equal(done.status, "APPLIED", done.failureReason ?? "");
+            assert.equal(await applyService.captureRemote(userId, id), null, "the page is closed afterwards");
+        } finally {
+            remote.mock.restore();
+        }
+    });
+
     await t.test("a saved session is loaded into a new browser, cookies and local storage", async () => {
         const opened = await (applyService as any).openPage(userId, `${forms.url}/gated`);
         try {
