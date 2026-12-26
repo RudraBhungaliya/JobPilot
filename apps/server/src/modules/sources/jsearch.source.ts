@@ -9,6 +9,8 @@ import type {
 
 import { getEnv } from "../../config/env.js";
 
+import logger from "../../core/logger/logger.js";
+import { canonicalizeLocation } from "./indian-locations.js";
 import liveAtsService from "./live-ats.service.js";
 
 interface JSearchJobRaw {
@@ -24,7 +26,7 @@ interface JSearchJobRaw {
 }
 
 interface JSearchApiResponse {
-    data?: JSearchJobRaw[];
+    data?: JSearchJobRaw[] | { jobs?: JSearchJobRaw[] };
 }
 
 class JsearchSource implements JobSource {
@@ -78,13 +80,14 @@ class JsearchSource implements JobSource {
 
         try {
             const queryParams = new URLSearchParams();
-            if (options.keyword) queryParams.set("query", options.keyword);
-            if (options.location) queryParams.set("location", options.location);
+            // The place is part of the search text; "country" only sets where to look.
+            queryParams.set("query", [options.keyword || "software engineer", options.location && `in ${options.location}`].filter(Boolean).join(" "));
+            if (options.indiaOnly || /\bindia\b/i.test(options.location ?? "") || canonicalizeLocation(options.location ?? "")) queryParams.set("country", "in");
             if (options.remote === true) queryParams.set("remote_jobs_only", "true");
             queryParams.set("num_pages", "1");
             queryParams.set("date_posted", "all");
 
-            const url = `https://jsearch.p.rapidapi.com/search?${queryParams.toString()}`;
+            const url = `https://jsearch.p.rapidapi.com/search-v2?${queryParams.toString()}`;
 
             const res = await this.fetchWithTimeout(url, {
                 method: "GET",
@@ -102,11 +105,10 @@ class JsearchSource implements JobSource {
             }
 
             const data = (await res.json()) as JSearchApiResponse;
-            if (!data || !Array.isArray(data.data)) {
-                return [];
-            }
+            const found = Array.isArray(data?.data) ? data.data : data?.data?.jobs;
+            if (!Array.isArray(found)) return [];
 
-            const jobs: SourceJob[] = data.data
+            const jobs: SourceJob[] = found
                 .filter((j) => j.job_title && j.job_apply_link && j.employer_name)
                 .map((j) => ({
                     externalId: `js-${j.job_id || Buffer.from(j.job_apply_link!).toString("base64").slice(0, 16)}`,
@@ -119,7 +121,8 @@ class JsearchSource implements JobSource {
                 }));
 
             return liveAtsService.filterJobs(jobs, options);
-        } catch {
+        } catch (error) {
+            logger.warn("JSearch could not be searched", { error: error instanceof Error ? error.message : String(error) });
             return [];
         }
     }

@@ -16,7 +16,7 @@ export interface ResolvedAnswer {
 }
 
 /** Answers that only make sense once or for one employer. */
-const NOT_REUSABLE = /captcha|verification|passcode|\botp\b|one.?time|\bcode\b|approv|why|cover letter|about us|this (role|position|company|job)|hear about|interest(ed)? in|start date|appl(ying|ied)|previously (worked|employed)|submission|review/i;
+const NOT_REUSABLE = /captcha|verification|passcode|\botp\b|one.?time|\bcode\b|approv|why|cover letter|about us|this (role|position|company|job)|hear about|interest(ed)? in|start date|appl(ying|ied)|previously (worked|employed)|ever worked|(stated|this) location|country (where|in which|of) |submission|review/i;
 
 /** Decides what to put in each field, from the most to the least certain source. */
 export class AnswerResolver {
@@ -104,6 +104,8 @@ export class AnswerResolver {
         if (/^((your|legal) )?name$/.test(normalizeLabel(field.label))) {
             return [this.profile.firstName, this.profile.lastName].filter(Boolean).join(" ") || null;
         }
+        // Only a form that insists gets the first name here.
+        if (field.required && /^preferred (first )?name$/.test(normalizeLabel(field.label))) return this.profile.preferredName || this.profile.firstName || null;
         const direct = this.directAnswer(normalizeLabel(field.label));
         if (direct) return direct;
         // Long questions often contain a profile word by accident, as in "Why

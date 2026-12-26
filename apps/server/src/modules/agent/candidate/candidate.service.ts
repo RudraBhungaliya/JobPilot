@@ -87,7 +87,7 @@ class CandidateService {
       currentSalary: profile?.currentSalary,
       salaryCurrency: profile?.country?.toLowerCase() === "india" ? "INR" : "USD",
 
-      noticePeriod: profile?.noticePeriod,
+      noticePeriod: profile?.noticePeriod ?? profile?.noticePeriodDays,
       availableStartDate: profile?.availableStartDate ? profile.availableStartDate : profile?.noticePeriod != null ? (profile.noticePeriod === 0 ? "Immediate" : `${profile.noticePeriod} days`) : null,
 
       github: profile?.github,

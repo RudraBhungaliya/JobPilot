@@ -4,7 +4,7 @@ import type { FormField } from "./form-scanner.js";
 const PERSONAL_DECLARATION = /authori[sz]|legally|right to work|eligible to work|sponsor|visa|immigration|citizen|18 years|\bage\b|convict|criminal|felony|background check|drug|disab|veteran|military|race|ethnic|gender|\bsex\b|pronoun|orientation|religion|caste|clearance|non.?compete|restrictive covenant|previously (worked|employed)|former employee|related to|relative|conflict of interest|salary|compensation|\bctc\b|notice period|relocat/i;
 
 /** Contact fields that belong to somebody other than the candidate. */
-const ABOUT_ANOTHER_PERSON = /referr|reference|emergency|manager'?s?\b|supervisor|recruiter|spouse|parent|guardian|next of kin/i;
+const ABOUT_ANOTHER_PERSON = /\breferr|\breference|emergency|manager'?s?\b|supervisor|recruiter|spouse|parent|guardian|next of kin/i;
 
 /** "Years of experience with Kubernetes" is not the candidate's total experience. */
 const SPECIFIC_EXPERIENCE = /years?.*experience.*\b(with|in|using|as)\b|experience.*\b(with|in|using)\b.*years?/i;
