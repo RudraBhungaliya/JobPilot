@@ -1,7 +1,9 @@
 import type { NextFunction, Request, Response } from "express";
 import { isDatabaseConnected } from "@jobpilot/database";
 
-export const DATABASE_DOWN_MESSAGE = "The JobPilot database is not running, so nothing can be loaded or saved. Start PostgreSQL and try again.";
+export const DATABASE_DOWN_MESSAGE = process.env.NODE_ENV === "production"
+    ? "JobPilot is briefly unavailable. Please try again in a minute."
+    : "The JobPilot database is not running, so nothing can be loaded or saved. Start PostgreSQL and try again.";
 
 /** A working database is checked again after this long, a missing one on every request. */
 const RECHECK_MS = 5_000;
