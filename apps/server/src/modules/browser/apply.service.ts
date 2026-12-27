@@ -1,7 +1,8 @@
 import type { BrowserContext, Page } from "playwright";
 import browserPool from "./browser.manager.js";
-import browserSessions from "./browser-session.service.js";
+import browserSessions, { siteOf } from "./browser-session.service.js";
 import browserProfiles, { ProfileInUseError } from "./browser-profile.js";
+import everydayBrowsers, { EverydayBrowserError, type BrowserName } from "./everyday-browser.js";
 import { REMOTE_VIEWPORT, capture, keepOutOfPrivateNetwork, perform, type FocusedField, type RemoteInput } from "./remote-browser.js";
 import { getEnv } from "../../config/env.js";
 import { findFormRoot } from "./form/form-scanner.js";
@@ -18,11 +19,13 @@ interface OpenPage {
     pages: () => Page[];
     /** A visible window that the candidate is using. */
     live: boolean;
+    /** A tab in the candidate's own browser. */
+    everyday?: boolean;
     openedAt: Date;
     close: () => Promise<void>;
 }
 
-type LiveWindow = Pick<OpenPage, "context" | "page" | "pages" | "close">;
+type LiveWindow = Pick<OpenPage, "context" | "page" | "pages" | "close" | "everyday"> & { adopted?: boolean };
 
 interface HeldPage extends OpenPage {
     userId: string;
@@ -36,10 +39,10 @@ const HOLD_LIVE_MS = 30 * 60_000;
 const HOLD_REMOTE_MS = 15 * 60_000;
 const SIGN_IN_POLL_MS = 1_000;
 
-/** "careers.example.com" and "login.example.com" belong to the same site. */
-const siteOf = (url: string) => new URL(url).hostname.split(".").slice(-2).join(".");
-
-export class LiveBrowserUnavailableError extends Error {}
+export class LiveBrowserUnavailableError extends Error {
+    /** `canUseSeparateWindow`: only the candidate's own browser is not available. */
+    constructor(message: string, readonly canUseSeparateWindow = false) { super(message); }
+}
 
 class ApplyService {
     private readonly held = new Map<string, HeldPage>();
@@ -59,7 +62,7 @@ class ApplyService {
             // A filled field behind the sign-in shows that the session has an account.
             const saved = result.stop === "sign_in"
                 ? browserSessions.invalidate(context.userId, context.url, open.live ? new Date() : open.openedAt)
-                : browserSessions.save(context.userId, context.url, open.context, (result.metadata?.filledCount ?? 0) > 0 ? true : undefined);
+                : browserSessions.save(context.userId, context.url, open, (result.metadata?.filledCount ?? 0) > 0 ? true : undefined);
             await saved
                 .catch((error) => logger.warn("Browser session could not be updated", { error: String(error).slice(0, 200) }));
             return result;
@@ -90,33 +93,58 @@ class ApplyService {
      * Opens the employer's page for the candidate, so that they can sign in or
      * solve a challenge: in a window on this computer, or shown inside JobPilot
      * when it runs on a server. The application then continues on the same page.
+     * `browser` is the one that JobPilot is open in; without it, a separate
+     * window is opened. A tab that already shows the job is used as it is.
      */
-    async openLiveBrowser(input: { userId: string; applicationId: string; jobUrl: string; url: string; signIn?: boolean }): Promise<void> {
+    async openLiveBrowser(input: { userId: string; applicationId: string; jobUrl: string; url: string; signIn?: boolean; browser?: BrowserName }): Promise<{ adopted: boolean }> {
         const existing = this.held.get(input.applicationId);
         if (existing?.live) {
             const current = existing.pages().at(-1);
             if (current) {
                 await current.bringToFront();
-                return;
+                return { adopted: true };
             }
             // On a Mac the browser keeps running after its last window is closed.
             this.take(input.applicationId);
         }
         const opened = this.isRemote() ? await this.openRemoteWindow(input) : await this.openLocalWindow(input);
-        const { context, pages, close } = opened;
+        if (opened.adopted) await opened.page.bringToFront().catch(() => {});
+        await this.useWindow(input, opened);
+        return { adopted: opened.adopted === true };
+    }
+
+    /**
+     * Takes over the tab in which the candidate signed in by themselves.
+     * Returns whether there is a page to continue in.
+     */
+    async adoptOpenTab(input: { userId: string; applicationId: string; jobUrl: string; browser: BrowserName }): Promise<boolean> {
+        if (this.isRemote()) return false;
+        const existing = this.held.get(input.applicationId);
+        if (existing?.live && existing.pages().length > 0) return true;
+        const opened = await everydayBrowsers.adoptTab(input.browser, input.jobUrl).catch((error) => {
+            throw error instanceof EverydayBrowserError ? new LiveBrowserUnavailableError(error.message, true) : error;
+        });
+        if (!opened) return false;
+        await this.useWindow({ ...input, url: input.jobUrl, signIn: true }, opened);
+        return true;
+    }
+
+    private async useWindow(input: { userId: string; applicationId: string; jobUrl: string; url: string; signIn?: boolean }, opened: LiveWindow): Promise<void> {
+        const { context, pages, close, everyday } = opened;
         let page = opened.page;
         const openedAt = new Date();
         try {
-            await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+            // Loading it again could lose what the candidate has done there.
+            if (!opened.adopted) await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
             // The employer asks for the account only after "Apply", so go there right away.
             if (input.signIn) page = await formTool.openForm(page).catch(() => page);
             const headless = this.take(input.applicationId);
             await headless?.close();
-            await this.hold(input.applicationId, input.userId, { context, page, pages, live: true, openedAt, close });
+            await this.hold(input.applicationId, input.userId, { context, page, pages, live: true, everyday, openedAt, close });
             context.on("close", () => {
                 if (this.held.get(input.applicationId)?.pages === pages) this.take(input.applicationId);
             });
-            if (input.signIn) this.watchSignIn(input, opened, await this.readState(page).catch(() => "unknown" as const) === "signed_out");
+            if (input.signIn) this.watchSignIn(input, opened, await this.readState(page).catch(() => "unknown" as const) === "signed_out" || opened.adopted === true);
         } catch (error) {
             await close();
             throw error;
@@ -139,8 +167,14 @@ class ApplyService {
         }
     }
 
-    /** A window on this computer, in a browser that remembers the candidate's Google account. */
-    private async openLocalWindow(input: { userId: string; jobUrl: string }): Promise<LiveWindow> {
+    /** On this computer: a tab in the candidate's own browser, or a window that remembers their Google account. */
+    private async openLocalWindow(input: { userId: string; jobUrl: string; browser?: BrowserName }): Promise<LiveWindow> {
+        if (input.browser) {
+            // It has its own, newer sign-ins, so the saved session is not put into it.
+            return everydayBrowsers.openWindow(input.browser, input.jobUrl).catch((error) => {
+                throw error instanceof EverydayBrowserError ? new LiveBrowserUnavailableError(error.message, true) : error;
+            });
+        }
         const opened = await browserProfiles.openWindow(input.userId).catch((error) => {
             throw error instanceof ProfileInUseError ? new LiveBrowserUnavailableError(error.message) : error;
         });
@@ -159,7 +193,8 @@ class ApplyService {
      * not lost when they close the window before continuing in JobPilot. The
      * application itself waits for the candidate to continue it.
      */
-    private watchSignIn(input: { userId: string; applicationId: string; jobUrl: string }, { context, pages }: LiveWindow, wasSignedOut: boolean): void {
+    private watchSignIn(input: { userId: string; applicationId: string; jobUrl: string }, opened: LiveWindow, wasSignedOut: boolean): void {
+        const { pages } = opened;
         const isOpen = () => this.held.get(input.applicationId)?.pages === pages;
         const check = async (): Promise<boolean> => {
             const page = pages().at(-1);
@@ -171,7 +206,7 @@ class ApplyService {
             if (state === "signed_out") wasSignedOut = true;
             // Halfway through a single sign-on the page belongs to another site.
             if (state !== "signed_in" || !wasSignedOut || siteOf(page.url()) !== siteOf(input.jobUrl) || !isOpen()) return false;
-            await browserSessions.save(input.userId, input.jobUrl, context, true);
+            await browserSessions.save(input.userId, input.jobUrl, opened, true);
             return true;
         };
         const next = () => {
@@ -208,7 +243,7 @@ class ApplyService {
         if (!held || !page) return browserSessions.isSignedIn(input.userId, input.jobUrl);
         await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => {});
         const state = await this.readState(page);
-        if (state === "signed_in") await browserSessions.save(input.userId, input.jobUrl, held.context, true);
+        if (state === "signed_in") await browserSessions.save(input.userId, input.jobUrl, held, true);
         if (state === "signed_out") await browserSessions.invalidate(input.userId, input.jobUrl, new Date());
         return state === "signed_in";
     }

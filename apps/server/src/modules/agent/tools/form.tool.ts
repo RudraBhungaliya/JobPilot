@@ -106,7 +106,7 @@ class FormTool {
             if (!apply) break;
             // A "Sign in" link in the header of a job page does not stand in the way.
             if (await asksForPassword(active)) break;
-            const popup = active.context().waitForEvent("page", { timeout: 2_500 }).catch(() => null);
+            const popup = active.waitForEvent("popup", { timeout: 2_500 }).catch(() => null);
             await bringIntoView(apply);
             await apply.click({ timeout: 5_000 }).catch(() => {});
             active = (await popup) ?? active;

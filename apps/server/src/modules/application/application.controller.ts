@@ -3,6 +3,7 @@ import { readScreenshot } from "./submission-proof.js";
 import logger from "../../core/logger/logger.js";
 import { remoteInputSchema } from "../browser/remote-browser.js";
 import applyService, { LiveBrowserUnavailableError } from "../browser/apply.service.js";
+import { browserFrom } from "../browser/everyday-browser.js";
 import checkpoints from "./application-checkpoint.service.js";
 import type { Request, Response } from "express";
 
@@ -321,6 +322,23 @@ class ApplicationController {
 
             const answers = req.body?.answers || req.body?.metadata || { checkpoint: "RESOLVED" };
 
+            // The candidate may have signed in in a tab of their own; the application continues there.
+            const browser = browserFrom(req.get?.("sec-ch-ua"));
+            const jobUrl = existing.jobUrl;
+            if (browser && jobUrl && (await checkpoints.load(id))?.kind === "sign_in") {
+                const target = { userId: targetUserId, applicationId: id, jobUrl };
+                try {
+                    await applyService.adoptOpenTab({ ...target, browser });
+                } catch (error) {
+                    // A session that JobPilot kept earlier does without the tab.
+                    if (!(await applyService.describeSignIn(target)).signedIn) {
+                        const unavailable = error instanceof LiveBrowserUnavailableError;
+                        if (!unavailable) logger.error("Open tab could not be used", { applicationId: id, error: String(error).slice(0, 300) });
+                        return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be used. Please try again.", canUseSeparateWindow: unavailable && error.canUseSeparateWindow });
+                    }
+                }
+            }
+
             // 1. Resolve pending human action (which also transitions -> RESUMED, syncs profile, and updates queue)
             if (pendingActions.length > 0) {
                 const latest = pendingActions[0]!;
@@ -371,13 +389,15 @@ class ApplicationController {
         if (application.status !== "WAITING_FOR_USER") return res.status(409).json({ success: false, message: "This application is not waiting for you." });
 
         const checkpoint = await checkpoints.load(id);
+        // The candidate is already signed in to Google in the browser that they use JobPilot with.
+        const browser = req.body?.separateWindow === true ? undefined : browserFrom(req.get("sec-ch-ua"));
         try {
-            await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url, signIn: checkpoint?.kind === "sign_in" });
-            return res.status(200).json({ success: true, remote: applyService.isRemote(), message: applyService.isRemote() ? "The employer's page is open." : "The employer's page is open in a new browser window." });
+            const { adopted } = await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url, signIn: checkpoint?.kind === "sign_in", browser });
+            return res.status(200).json({ success: true, remote: applyService.isRemote(), message: applyService.isRemote() ? "The employer's page is open." : adopted ? "JobPilot uses the employer's page that you already have open." : browser ? `The employer's page is open in a new ${browser} tab.` : "The employer's page is open in a new browser window." });
         } catch (error) {
             const unavailable = error instanceof LiveBrowserUnavailableError;
             if (!unavailable) logger.error("Live browser could not be opened", { applicationId: id, error: String(error).slice(0, 300) });
-            return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened." });
+            return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened.", canUseSeparateWindow: unavailable && error.canUseSeparateWindow });
         }
     }
 
