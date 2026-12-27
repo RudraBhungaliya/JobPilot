@@ -71,6 +71,7 @@ export default function CheckpointPage() {
   const [error, setError] = useState<string | null>(null);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [offerSeparate, setOfferSeparate] = useState(false);
   const [pictureMissing, setPictureMissing] = useState(false);
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -80,7 +81,7 @@ export default function CheckpointPage() {
       headers: { Accept: "application/json", "Content-Type": "application/json", ...(token ? { "X-Checkpoint-Token": token } : {}) },
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.message || "Something went wrong. Please try again.");
+    if (!response.ok) throw Object.assign(new Error(body.message || "Something went wrong. Please try again."), { canUseSeparateWindow: body.canUseSeparateWindow === true });
     return body;
   }, [id, token]);
 
@@ -119,27 +120,32 @@ export default function CheckpointPage() {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setOfferSeparate(false);
     try {
       await request("/resolve-checkpoint", { method: "POST", body: JSON.stringify({ answers: given }) });
       setAnswers({});
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Your answers could not be saved.");
+      setOfferSeparate((cause as { canUseSeparateWindow?: boolean } | null)?.canUseSeparateWindow === true);
     } finally {
       setBusy(false);
     }
   };
 
-  const openEmployerPage = async () => {
+  const openEmployerPage = async (separateWindow = false) => {
     setBusy(true);
     setError(null);
+    setMessage(null);
+    setOfferSeparate(false);
     try {
-      const opened = await request("/live-browser", { method: "POST" });
+      const opened = await request("/live-browser", { method: "POST", body: JSON.stringify({ separateWindow }) });
       if (opened.remote) setRemoteOpen(true);
       else setMessage(opened.message);
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The employer's page could not be opened.");
+      setOfferSeparate((cause as { canUseSeparateWindow?: boolean } | null)?.canUseSeparateWindow === true);
     } finally {
       setBusy(false);
     }
@@ -189,6 +195,12 @@ export default function CheckpointPage() {
         )}
 
         {error && <p role="alert" className="rounded-xl border border-[#D93025]/25 bg-[#D93025]/5 px-4 py-3 text-sm text-[#B3261E]">{error}</p>}
+        {offerSeparate && (
+          <p className="text-sm text-[#6E6E73]">
+            Prefer to keep JobPilot out of this browser?{" "}
+            <button type="button" disabled={busy} className="text-[#0071E3] hover:underline" onClick={() => void openEmployerPage(true)}>Use a separate window</button>. You sign in to Google there yourself.
+          </p>
+        )}
         {message && <p role="status" className="rounded-xl border border-[#0071E3]/25 bg-[#0071E3]/5 px-4 py-3 text-sm">{message} Come back here when you are done.</p>}
 
         {loading && <p role="status" className="flex items-center gap-2 text-sm text-[#6E6E73]"><RefreshCw className="h-4 w-4 animate-spin" aria-hidden /> Loading your application</p>}
@@ -248,8 +260,8 @@ export default function CheckpointPage() {
                     {signIn.signedIn
                       ? "You are signed in. JobPilot can continue."
                       : signIn.windowOpen
-                        ? checkpoint?.remoteBrowser ? "Sign in on the page above." : "The sign-in window is open. Waiting for you to sign in."
-                        : checkpoint?.remoteBrowser ? "Not signed in yet." : "Not signed in yet. If you use Google, you sign in to it once, and JobPilot's window remembers your account for the next employers."}
+                        ? checkpoint?.remoteBrowser ? "Sign in on the page above." : "The sign-in page is open. Waiting for you to sign in."
+                        : checkpoint?.remoteBrowser ? "Not signed in yet." : "Not signed in yet. JobPilot uses the tab where you have this job open, or opens one in this browser. Your browser may ask you to allow it."}
                   </p>
                 </div>
               </div>
@@ -284,7 +296,7 @@ export default function CheckpointPage() {
               <div className="flex flex-wrap gap-3">
                 {checkpoint?.liveBrowserAvailable && !showRemote && (
                   <button type="button" disabled={busy} className={signIn && !signIn.signedIn && !signIn.windowOpen ? PRIMARY : SECONDARY} onClick={() => void openEmployerPage()}>
-                    <AppWindow className="h-4 w-4" aria-hidden /> {signIn ? (signIn.windowOpen ? "Show sign-in window" : checkpoint.remoteBrowser ? "Sign in" : "Open sign-in window") : <>Open employer&apos;s page</>}
+                    <AppWindow className="h-4 w-4" aria-hidden /> {signIn ? (signIn.windowOpen ? "Show sign-in page" : checkpoint.remoteBrowser ? "Sign in" : "Open sign-in page") : <>Open employer&apos;s page</>}
                   </button>
                 )}
                 <button type="submit" disabled={busy || incomplete} className={signIn && !signIn.signedIn && !signIn.windowOpen ? SECONDARY : PRIMARY}>

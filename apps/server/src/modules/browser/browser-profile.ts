@@ -10,6 +10,10 @@ export interface ProfileWindow {
     /** Only the tabs of this application; others may share the browser. */
     pages: () => Page[];
     close: () => Promise<void>;
+    /** The candidate's own browser, which also holds sign-ins that are none of JobPilot's business. */
+    everyday?: boolean;
+    /** The candidate had this tab open already, so it is theirs to close. */
+    adopted?: boolean;
 }
 
 interface OpenProfile {
@@ -23,7 +27,7 @@ export class ProfileInUseError extends Error {}
 /**
  * A browser on this computer that remembers the candidate between sign-ins, so
  * "Continue with Google" offers the account they used before. It is JobPilot's
- * own profile: the candidate's everyday browser is never read.
+ * own profile, for when the candidate's everyday browser is not used.
  */
 class BrowserProfiles {
     private readonly open = new Map<string, Promise<OpenProfile>>();
