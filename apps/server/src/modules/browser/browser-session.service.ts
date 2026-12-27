@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { prisma } from "@jobpilot/database";
 import { getEnv } from "../../config/env.js";
 import logger from "../../core/logger/logger.js";
@@ -10,6 +10,9 @@ const SESSION_DAYS = 14;
 
 const GOOGLE = /(^|\.)(google(\.[a-z]{2,3}){1,2}|youtube\.com)$/i;
 
+/** "careers.example.com" and "login.example.com" belong to the same site. */
+export const siteOf = (url: string) => new URL(url).hostname.split(".").slice(-2).join(".");
+
 /** "Continue with Google" also signs in to Google itself. That is the candidate's whole account, so it is never stored. */
 export function withoutGoogle(state: StorageState, host: string): StorageState {
     if (GOOGLE.test(host)) return state;
@@ -18,6 +21,23 @@ export function withoutGoogle(state: StorageState, host: string): StorageState {
         cookies: state.cookies.filter(({ domain }) => !GOOGLE.test(domain)),
         origins: state.origins.filter(({ origin }) => !GOOGLE.test(new URL(origin).hostname)),
     };
+}
+
+/**
+ * What the employer's own pages can see, and nothing of the other sites that the
+ * candidate is signed in to with their everyday browser.
+ */
+export async function stateOfSite(context: BrowserContext, jobUrl: string, pages: Page[]): Promise<StorageState> {
+    const site = siteOf(jobUrl);
+    const own = pages.filter((page) => /^https?:/.test(page.url()) && siteOf(page.url()) === site);
+    const cookies = await context.cookies([jobUrl, ...own.map((page) => page.url())]);
+    const origins = new Map<string, StorageState["origins"][number]>();
+    for (const page of own) {
+        const localStorage = await page.evaluate(() => Object.entries(window.localStorage).map(([name, value]) => ({ name, value: String(value) }))).catch(() => []);
+        const { origin } = new URL(page.url());
+        if (localStorage.length > 0) origins.set(origin, { origin, localStorage });
+    }
+    return { cookies, origins: [...origins.values()] };
 }
 
 /** Keeps candidates signed in at employers' sites between runs. */
@@ -41,9 +61,9 @@ class BrowserSessionService {
     }
 
     /** `signedIn` is left out when the run did not show whether there is an account. */
-    async save(userId: string, jobUrl: string, context: BrowserContext, signedIn?: boolean): Promise<void> {
+    async save(userId: string, jobUrl: string, { context, pages, everyday }: { context: BrowserContext; pages: () => Page[]; everyday?: boolean }, signedIn?: boolean): Promise<void> {
         const host = new URL(jobUrl).hostname;
-        const state = withoutGoogle(await context.storageState({ indexedDB: true }), host);
+        const state = withoutGoogle(everyday ? await stateOfSite(context, jobUrl, pages()) : await context.storageState({ indexedDB: true }), host);
         if (state.cookies.length === 0 && state.origins.length === 0) return;
         const data = {
             state: this.encrypt(JSON.stringify(state), `${userId}:${host}`),
