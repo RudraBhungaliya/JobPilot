@@ -8,6 +8,18 @@ export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
 const SESSION_DAYS = 14;
 
+const GOOGLE = /(^|\.)(google(\.[a-z]{2,3}){1,2}|youtube\.com)$/i;
+
+/** "Continue with Google" also signs in to Google itself. That is the candidate's whole account, so it is never stored. */
+export function withoutGoogle(state: StorageState, host: string): StorageState {
+    if (GOOGLE.test(host)) return state;
+    return {
+        ...state,
+        cookies: state.cookies.filter(({ domain }) => !GOOGLE.test(domain)),
+        origins: state.origins.filter(({ origin }) => !GOOGLE.test(new URL(origin).hostname)),
+    };
+}
+
 /** Keeps candidates signed in at employers' sites between runs. */
 class BrowserSessionService {
     private key(): Buffer {
@@ -30,9 +42,9 @@ class BrowserSessionService {
 
     /** `signedIn` is left out when the run did not show whether there is an account. */
     async save(userId: string, jobUrl: string, context: BrowserContext, signedIn?: boolean): Promise<void> {
-        const state = await context.storageState({ indexedDB: true });
-        if (state.cookies.length === 0 && state.origins.length === 0) return;
         const host = new URL(jobUrl).hostname;
+        const state = withoutGoogle(await context.storageState({ indexedDB: true }), host);
+        if (state.cookies.length === 0 && state.origins.length === 0) return;
         const data = {
             state: this.encrypt(JSON.stringify(state), `${userId}:${host}`),
             expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000),
@@ -60,7 +72,7 @@ class BrowserSessionService {
         const saved = await prisma.browserSession.findUnique({ where: { userId_host: { userId, host } } });
         if (!saved || saved.expiresAt < new Date()) return null;
         try {
-            return JSON.parse(this.decrypt(saved.state, `${userId}:${host}`)) as StorageState;
+            return withoutGoogle(JSON.parse(this.decrypt(saved.state, `${userId}:${host}`)) as StorageState, host);
         } catch {
             // The secret has changed, so the candidate has to sign in again.
             logger.warn("Saved browser session could not be read", { host });
