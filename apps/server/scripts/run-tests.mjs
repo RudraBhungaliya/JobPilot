@@ -6,7 +6,8 @@
  *   pnpm test src/__tests__/x.ts  only these files
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
@@ -17,8 +18,12 @@ dotenv.config({ path: [path.join(root, ".env"), path.join(root, "../../.env")], 
 const url = new URL(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "postgresql://postgres:postgres@localhost:5432/jobpilot?schema=public");
 if (!process.env.TEST_DATABASE_URL && !/_tests?$/.test(url.pathname)) url.pathname += "_test";
 
+const profiles = mkdtempSync(path.join(tmpdir(), "jobpilot-test-browser-"));
+process.on("exit", () => rmSync(profiles, { recursive: true, force: true }));
+
 const env = {
     ...process.env,
+    BROWSER_PROFILE_DIR: profiles,
     DATABASE_URL: url.href,
     NODE_ENV: "test",
     RESEND_API_KEY: "",

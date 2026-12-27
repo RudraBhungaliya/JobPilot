@@ -16,4 +16,5 @@ scratch/
 apps/server/uploads/
 
 # Database dumps contain personal data
+backups/
 *.dump

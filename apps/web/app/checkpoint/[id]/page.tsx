@@ -32,7 +32,7 @@ interface CheckpointApplication {
 }
 
 const SENT = ["SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "ACCEPTED"];
-const WAITING = ["WAITING_FOR_USER", "REVIEW_REQUIRED"];
+const WAITING = ["WAITING_FOR_USER", "REVIEW_REQUIRED", "VERIFICATION_PENDING"];
 const STOPPED = ["FAILED", "WITHDRAWN", "REJECTED"];
 const POLL_MS = 3_000;
 
@@ -233,7 +233,7 @@ export default function CheckpointPage() {
             <div>
               <h2 className="text-lg font-semibold">{isApproval ? "Ready to send" : HEADINGS[checkpoint?.kind ?? ""] ?? "Your input is needed"}</h2>
               <p className="mt-1 text-sm text-[#6E6E73]">
-                {saved.length > 0 ? `Your progress is saved: ${saved.length} ${saved.length === 1 ? "field is" : "fields are"} already filled in.` : "Nothing has been sent yet."}
+                {isUnconfirmed ? "It may have been sent already. Nothing is sent again unless you say so." : saved.length > 0 ? `Your progress is saved: ${saved.length} ${saved.length === 1 ? "field is" : "fields are"} already filled in.` : "Nothing has been sent yet."}
               </p>
             </div>
 
@@ -249,7 +249,7 @@ export default function CheckpointPage() {
                       ? "You are signed in. JobPilot can continue."
                       : signIn.windowOpen
                         ? checkpoint?.remoteBrowser ? "Sign in on the page above." : "The sign-in window is open. Waiting for you to sign in."
-                        : "Not signed in yet."}
+                        : checkpoint?.remoteBrowser ? "Not signed in yet." : "Not signed in yet. If you use Google, you sign in to it once, and JobPilot's window remembers your account for the next employers."}
                   </p>
                 </div>
               </div>
