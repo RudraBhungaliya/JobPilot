@@ -249,7 +249,7 @@ export default function CheckpointPage() {
                       ? "You are signed in. JobPilot can continue."
                       : signIn.windowOpen
                         ? checkpoint?.remoteBrowser ? "Sign in on the page above." : "The sign-in window is open. Waiting for you to sign in."
-                        : "Not signed in yet."}
+                        : checkpoint?.remoteBrowser ? "Not signed in yet." : "Not signed in yet. If you use Google, you sign in to it once, and JobPilot's window remembers your account for the next employers."}
                   </p>
                 </div>
               </div>

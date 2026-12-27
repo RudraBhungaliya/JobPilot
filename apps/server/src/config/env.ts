@@ -83,6 +83,9 @@ const EnvSchema = z.object({
     .transform((v) => Number(v))
     .pipe(z.number().int().min(1).max(100)),
 
+  /** Where sign-in windows on this computer keep the candidate's sign-ins. Default: ~/.jobpilot/browser */
+  BROWSER_PROFILE_DIR: z.string().optional(),
+
   PROXY_URL: z.string().optional(),
 
   GOOGLE_JOBS_API_KEY: z.string().optional(),
