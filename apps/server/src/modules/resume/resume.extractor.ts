@@ -15,6 +15,11 @@ const decode = (value: string) => value.replace(/&(#x?[\da-f]+|\w+);/gi, (whole,
 
 class ResumeExtractor {
   async extract(filePath: string, originalName?: string): Promise<string> {
+    // Some PDFs contain null characters, which PostgreSQL does not store.
+    return (await this.read(filePath, originalName)).replaceAll("\0", "").trim();
+  }
+
+  private async read(filePath: string, originalName?: string): Promise<string> {
     const extension = path.extname(originalName || filePath).toLowerCase();
 
     if (extension === ".pdf") return this.extractPdf(await fs.readFile(filePath));

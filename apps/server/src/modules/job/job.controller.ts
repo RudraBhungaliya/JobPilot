@@ -13,11 +13,30 @@ import { MIN_LISTED_SCORE, buildCandidateFit, diversify, findUnsuitable, isTechn
 import { employerCategory, type EmployerCategory, type OpeningSummary } from "../sources/job-opening.repository.js";
 import liveAtsService, { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import logger from "../../core/logger/logger.js";
+import { Recent } from "../../core/recent.js";
+import type { SourceJob } from "../sources/source.types.js";
 import crawlerService from "../crawler/crawler.service.js";
 import { crawlSchema } from "../crawler/crawler.validators.js";
 import { prisma } from "@jobpilot/database";
 
 const CATEGORIES: EmployerCategory[] = ["TIER_1_MNC", "TIER_2_UNICORN", "REMOTE"];
+
+type Match = ReturnType<typeof jobMatchingService.matchJob>;
+interface Ranking {
+    ranked: Array<{ job: SourceJob; match: Match | null }>;
+    storedCount: number;
+    jobCount: number;
+    everyMatch: number;
+    large: number;
+    medium: number;
+    inCategory: number;
+    totalOpen: number;
+    hiddenCount: number;
+    technicalCount: number;
+}
+
+/** Scoring every job for a profile takes long, and each page and filter of a search needs the same list. */
+const rankings = new Recent<Ranking>(60_000, 50);
 
 class JobController {
     /**
@@ -61,47 +80,56 @@ class JobController {
             const filtered = candidate !== null && relevant;
             const fit = candidate ? buildCandidateFit(candidate) : null;
             const ignore: UnsuitableReason[] = [...(keyword ? ["role", "skills"] as const : []), ...(requested ? ["location"] as const : [])];
-            let hiddenCount = 0;
-            let technicalCount = 0;
-            const accept = filtered && fit
-                ? (opening: OpeningSummary) => {
-                    const suitable = findUnsuitable(fit, opening, ignore) === null;
-                    if (!suitable) hiddenCount++;
-                    return suitable;
+            const rank = async (): Promise<Ranking> => {
+                let hiddenCount = 0;
+                let technicalCount = 0;
+                const accept = filtered && fit
+                    ? (opening: OpeningSummary) => {
+                        const suitable = findUnsuitable(fit, opening, ignore) === null;
+                        if (!suitable) hiddenCount++;
+                        return suitable;
+                    }
+                    // Nobody's profile to compare with: only technical jobs, unless everything is asked for.
+                    : relevant && !keyword ? (opening: OpeningSummary) => isTechnicalRole(opening.title) && ++technicalCount > 0 : undefined;
+                // Without a profile there is no score to sort by, so only the requested page is read.
+                const needed = !accept ? pageSize : filtered || category ? 5_000 : offset + pageSize;
+
+                // Jobs that need checking are read together, so the total and every page come from the same list.
+                const countStored = (name?: EmployerCategory) => (accept ? 0 : liveAtsService.countSources(EMPLOYER_SOURCES, { ...input, category: name }));
+                const [stored, everyMatch, large, medium, inCategory, totalOpen] = await Promise.all([
+                    liveAtsService.searchSources(EMPLOYER_SOURCES, accept ? input : { ...input, category, offset }, needed, accept),
+                    countStored(), countStored("TIER_1_MNC"), countStored("TIER_2_UNICORN"), category === "REMOTE" ? countStored(category) : 0,
+                    liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
+                ]);
+                const jobs = [...new Map(stored.map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
+
+                let ranked = jobs.map((job) => ({
+                    job,
+                    match: candidate ? jobMatchingService.matchJob(candidate, { ...job, location: job.location ?? "" }, undefined, ignore) : null,
+                }));
+                if (filtered) {
+                    const seen = new Set<string>();
+                    ranked = ranked
+                        .filter(({ match }) => match && !match.unsuitable && (keyword || match.matchScore >= MIN_LISTED_SCORE))
+                        .sort((a, b) => b.match!.matchScore - a.match!.matchScore)
+                        .filter(({ job }) => {
+                            const key = vacancyKey(job);
+                            return seen.has(key) ? false : seen.add(key);
+                        });
+                    hiddenCount += jobs.length - ranked.length;
+                    ranked = diversify(ranked, ({ match }) => match!.matchScore, ({ job }) => job.company);
                 }
-                // Nobody's profile to compare with: only technical jobs, unless everything is asked for.
-                : relevant && !keyword ? (opening: OpeningSummary) => isTechnicalRole(opening.title) && ++technicalCount > 0 : undefined;
-            // Without a profile there is no score to sort by, so only the requested page is read.
-            const needed = !accept ? pageSize : filtered || category ? 5_000 : offset + pageSize;
-
-            // Jobs that need checking are read together, so the total and every page come from the same list.
-            const countStored = (name?: EmployerCategory) => (accept ? 0 : liveAtsService.countSources(EMPLOYER_SOURCES, { ...input, category: name }));
-            const [stored, everyMatch, large, medium, inCategory, totalOpen] = await Promise.all([
-                liveAtsService.searchSources(EMPLOYER_SOURCES, accept ? input : { ...input, category, offset }, needed, accept),
-                countStored(), countStored("TIER_1_MNC"), countStored("TIER_2_UNICORN"), category === "REMOTE" ? countStored(category) : 0,
-                liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
-            ]);
-            const jobs = [...new Map(stored.map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
-
-            let ranked = jobs.map((job) => ({
-                job,
-                match: candidate ? jobMatchingService.matchJob(candidate, { ...job, location: job.location ?? "" }, undefined, ignore) : null,
-            }));
-            if (filtered) {
-                const seen = new Set<string>();
-                ranked = ranked
-                    .filter(({ match }) => match && !match.unsuitable && (keyword || match.matchScore >= MIN_LISTED_SCORE))
-                    .sort((a, b) => b.match!.matchScore - a.match!.matchScore)
-                    .filter(({ job }) => {
-                        const key = vacancyKey(job);
-                        return seen.has(key) ? false : seen.add(key);
-                    });
-                hiddenCount += jobs.length - ranked.length;
-                ranked = diversify(ranked, ({ match }) => match!.matchScore, ({ job }) => job.company);
-            }
-            const categoryOf = (job: (typeof jobs)[number]) => employerCategory({ source: job.source, company: job.company, isRemote: job.isRemote ?? false });
+                return { ranked, storedCount: stored.length, jobCount: jobs.length, everyMatch, large, medium, inCategory, totalOpen, hiddenCount, technicalCount };
+            };
+            // The profile is part of the key, so a changed profile is scored again at once.
+            const { storedCount, jobCount, everyMatch, large, medium, inCategory, totalOpen, hiddenCount, technicalCount, ...found } = filtered
+                ? await rankings.get(JSON.stringify([req.user.id, candidate, input]), rank)
+                : await rank();
+            let { ranked } = found;
+            const accept = relevant && (filtered || !keyword);
+            const categoryOf = (job: SourceJob) => employerCategory({ source: job.source, company: job.company, isRemote: job.isRemote ?? false });
             let categories = { TIER_1_MNC: large, TIER_2_UNICORN: medium, REMOTE: everyMatch - large - medium };
-            let total = (category === "TIER_1_MNC" ? large : category === "TIER_2_UNICORN" ? medium : category ? inCategory : everyMatch) + jobs.length - stored.length;
+            let total = (category === "TIER_1_MNC" ? large : category === "TIER_2_UNICORN" ? medium : category ? inCategory : everyMatch) + jobCount - storedCount;
             if (accept) {
                 const inTier = (name: EmployerCategory) => ranked.filter(({ job }) => categoryOf(job) === name).length;
                 categories = { TIER_1_MNC: inTier("TIER_1_MNC"), TIER_2_UNICORN: inTier("TIER_2_UNICORN"), REMOTE: inTier("REMOTE") };
