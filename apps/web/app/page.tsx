@@ -31,18 +31,25 @@ import {
   Code2,
   GraduationCap,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { JobSearchLoopsView } from "../components/job-search-loops";
 import type { UploadedResume } from "../lib/domain-types";
-import { InterventionsHub } from "../components/interventions-hub";
 import { RequireSession } from "../components/require-session";
-import { AccountSettings } from "../components/account-settings";
 import { ServerStatus } from "../components/server-status";
 import { formatPeriod, graduationDate, historyEntry } from "../lib/history-entry";
-import { EmailUpdates } from "../components/email-updates";
-import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
-import { Mascot } from "../components/mascot";
 import { TRACKER_LABELS, isInQueue, needsCandidate, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
+
+// Only needed on some tabs, so they are loaded when they are first shown.
+const JobSearchLoopsView = dynamic(() => import("../components/job-search-loops").then((module) => module.JobSearchLoopsView));
+const InterventionsHub = dynamic(() => import("../components/interventions-hub").then((module) => module.InterventionsHub));
+const AccountSettings = dynamic(() => import("../components/account-settings").then((module) => module.AccountSettings));
+const EmailUpdates = dynamic(() => import("../components/email-updates").then((module) => module.EmailUpdates));
+const PreApplyProfileModal = dynamic(() => import("../components/pre-apply-profile-modal").then((module) => module.PreApplyProfileModal));
+const Mascot = dynamic(() => import("../components/mascot").then((module) => module.Mascot));
+
+/** Live updates bring changes at once. This only catches what they missed. */
+const REFRESH_MS = 60_000;
+const REFRESH_OFFLINE_MS = 10_000;
 
 export interface JobOpening {
   id: string;
@@ -389,6 +396,7 @@ function Cockpit() {
     applicationId?: string | null;
     type?: string;
   }
+  const liveUpdates = useRef(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -775,13 +783,22 @@ function Cockpit() {
       }
     }
 
-    const interval = setInterval(() => {
+    let refreshedAt = Date.now();
+    const refresh = () => {
+      const wait = liveUpdates.current ? REFRESH_MS : REFRESH_OFFLINE_MS;
+      if (document.hidden || Date.now() - refreshedAt < wait) return;
+      refreshedAt = Date.now();
       fetchNotifications();
       fetchBackendApplications();
       fetchPipelineStats();
-    }, 5000);
+    };
+    const interval = setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, []);
 
   // When directed to a paused step (via email intervention link), automatically open the Checkpoint Modal
@@ -820,6 +837,7 @@ function Cockpit() {
 
         eventSource.onopen = () => {
           backoffDelay = 1000;
+          liveUpdates.current = true;
           // Events sent while the connection was down are lost, so the state is read again.
           fetchPipelineStats();
           fetchBackendApplications();
@@ -926,6 +944,7 @@ function Cockpit() {
         };
 
         eventSource.onerror = () => {
+          liveUpdates.current = false;
           if (eventSource) {
             eventSource.close();
             eventSource = null;
