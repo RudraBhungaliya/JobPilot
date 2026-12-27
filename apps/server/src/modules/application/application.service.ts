@@ -21,6 +21,8 @@ import agentRunStatusService from "../agent/agent-run-status.service.js";
 import { CLOSED_STATUSES, SENT_STATUSES } from "../matching/job-gate.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 
+const NEEDS_PROOF = "An application is marked as sent only through the employer's confirmation or the candidate's own answer.";
+
 class ApplicationService {
     /**
      * Map Prisma record with relations to the standard frontend BackendApplicationDTO
@@ -121,6 +123,7 @@ class ApplicationService {
             appliedAt: raw.appliedAt ? new Date(raw.appliedAt).toISOString() : undefined,
             lastUpdated: this.formatRelativeTime(raw.updatedAt),
             confirmationCode: raw.confirmationCode || undefined,
+            submissionProof: raw.submissionProof || undefined,
             rejectionReason: raw.rejectionReason || undefined,
             interviewRound: raw.interviewRound || undefined,
             scorecard: raw.scorecard || undefined,
@@ -145,6 +148,7 @@ class ApplicationService {
 
     async createApplication(userId: string, data: CreateApplicationDTO): Promise<BackendApplicationDTO> {
         if (!data.jobId) throw new AppError("A persisted job ID is required.", 400);
+        if (data.status && SENT_STATUSES.includes(data.status)) throw new AppError(NEEDS_PROOF, 400, "SUBMISSION_PROOF_REQUIRED");
         const job = await prisma.job.findFirst({ where: { id: data.jobId, userId } });
         if (!job) throw new AppError("Job not found for this candidate.", 404);
         const resume = data.resumeId
@@ -194,6 +198,8 @@ class ApplicationService {
             throw new AppError("Application not found", 404);
         }
 
+        if (data.status === "SUBMITTED" || data.status === "APPLIED") throw new AppError(NEEDS_PROOF, 400, "SUBMISSION_PROOF_REQUIRED");
+
         // Validate stage transition if status is being updated
         if (data.status && data.status !== existing.status) {
             const isValid = isValidStageTransition(
@@ -231,7 +237,7 @@ class ApplicationService {
                     userId: updated.userId,
                     applicationId: updated.id,
                     jobId: updated.jobId,
-                    action: data.status === "SUBMITTED" ? "APPLICATION_SUBMITTED" : data.status === "RUNNING" ? "APPLICATION_STARTED" : "APPLICATION_CREATED",
+                    action: data.status === "RUNNING" ? "APPLICATION_STARTED" : "APPLICATION_CREATED",
                     description: data.status
                         ? `Application stage transitioned to ${data.status}${data.rejectionReason ? ` (Reason: ${data.rejectionReason})` : ""}`
                         : "Application details updated.",

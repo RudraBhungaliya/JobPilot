@@ -112,13 +112,19 @@ function normalizeWorkMode(raw: string | null | undefined, isRemote: boolean): s
     return null;
 }
 
+/** Employers leave parts of an address empty ("pune, , India") and write notes in it ("(do not use) Mumbai"). */
+export function cleanPlace(place: string | null | undefined): string {
+    const parts = (place ?? "").replace(/\(do not use\)/gi, "").split(",").map((part) => part.replace(/^[\s/]+|\s+$/g, "")).filter(Boolean);
+    return parts.map((part) => (/^[a-z ]+$/.test(part) ? part.replace(/\b[a-z]/g, (letter) => letter.toUpperCase()) : part)).join(", ");
+}
+
 function normalize(board: JobBoardDefinition, raw: RawOpening): CollectedOpening | null {
     const url = httpsUrl(raw.url);
     const title = raw.title?.trim();
     const company = raw.company?.trim() || board.company;
     if (!url || !title) return null;
 
-    const locations = [...new Set(raw.locations.map((place) => place?.trim()).filter((place): place is string => !!place))];
+    const locations = [...new Set(raw.locations.map(cleanPlace).filter((place): place is string => !!place))];
     const allLocations = locations.join(" | ");
     const place = classifyLocation(allLocations, raw.remote);
     const description = (raw.description ?? "").slice(0, MAX_DESCRIPTION);
@@ -412,7 +418,7 @@ export async function collectBoard(board: JobBoardDefinition, options: CollectOp
             });
         }
         case "amazon": {
-            const { items, complete } = await readPages(100, 15, async (offset) => {
+            const { items, complete } = await readPages(100, 30, async (offset) => {
                 const data = await requestJson(`https://www.amazon.jobs/en/search.json?normalized_country_code%5B%5D=IND&result_limit=100&offset=${offset}&sort=recent`);
                 return { items: data.jobs ?? [], total: data.hits };
             });
@@ -479,36 +485,6 @@ export async function collectBoard(board: JobBoardDefinition, options: CollectOp
                     publishedAt: listed.postDateInGMT,
                 };
             });
-        }
-        case "arbeitnow": {
-            const data = await requestJson("https://www.arbeitnow.com/api/job-board-api");
-            return finish((data.data ?? []).map((job: any): RawOpening => ({
-                id: job.slug,
-                title: job.title,
-                company: job.company_name,
-                employmentType: job.job_types?.[0],
-                url: job.url,
-                // Arbeitnow is a German board: its remote jobs are remote within Germany.
-                locations: [job.location || "Germany", job.remote ? "Remote (Germany)" : null],
-                remote: job.remote === true,
-                description: htmlToText(job.description ?? ""),
-                publishedAt: typeof job.created_at === "number" ? job.created_at * 1000 : null,
-            })), false);
-        }
-        case "remoteok": {
-            const data = await requestJson("https://remoteok.com/api");
-            return finish((Array.isArray(data) ? data : []).filter((job: any) => job.id && job.position).map((job: any): RawOpening => ({
-                id: job.id,
-                title: job.position,
-                company: job.company,
-                url: job.url,
-                applyUrl: job.apply_url,
-                locations: [job.location || "Remote"],
-                remote: true,
-                description: htmlToText(job.description ?? ""),
-                salaryText: job.salary_min && job.salary_max ? money(job.salary_min, job.salary_max, "USD") : null,
-                publishedAt: job.date,
-            })), false);
         }
     }
 }

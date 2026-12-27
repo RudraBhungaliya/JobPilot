@@ -45,6 +45,7 @@ export class AnalyticsService {
             failureReason: true,
             createdAt: true,
             appliedAt: true,
+            submissionProof: { select: { source: true } },
           },
         }),
         prisma.jobSearchLoop.findMany({
@@ -67,6 +68,8 @@ export class AnalyticsService {
       let rejected = 0;
 
       for (const app of applications) {
+        // Only the employer's own word counts here, not the candidate's.
+        if (app.submissionProof && app.submissionProof.source !== "CANDIDATE") verified++;
         switch (app.status) {
           case "QUEUED":
           case "PENDING":
@@ -82,10 +85,6 @@ export class AnalyticsService {
           case "SUBMITTED":
           case "APPLIED":
             submitted++;
-            // These states are only entered after the submit adapter or browser
-            // confirmation check reports success. A confirmationCode is optional
-            // for ATSes that do not return a receipt identifier.
-            verified++;
             break;
           case "WAITING_FOR_USER":
           case "REVIEW_REQUIRED":
@@ -98,18 +97,16 @@ export class AnalyticsService {
             break;
           case "INTERVIEW":
             submitted++;
-            verified++;
             interviews++;
             break;
           case "OFFER":
             submitted++;
-            verified++;
             offers++;
             interviews++;
             break;
           case "REJECTED":
-            submitted++;
-            verified++;
+            // A job can also be turned down before anything was sent.
+            if (app.appliedAt) submitted++;
             rejected++;
             break;
           case "SAVED":

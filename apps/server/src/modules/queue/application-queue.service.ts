@@ -246,37 +246,23 @@ export class ApplicationQueueService {
             .catch((error) => logger.warn("Queue lock could not be extended", { applicationId, error: String(error).slice(0, 200) }));
     }
 
-    /**
-     * Mark queue item as successfully finished
-     */
+    /** Marks the application as sent. Returns null, and changes nothing, when that cannot be proven or saved. */
     async markCompleted(id: string, metadata?: Record<string, any>) {
         try {
-            const queueRecord = await prisma.applicationQueue.update({
-                where: { id },
-                data: {
-                    status: "COMPLETED",
-                    completedAt: new Date(),
-                    lockedAt: null,
-                    lockedBy: null,
-                    lastError: null,
-                },
+            const { applicationId } = await prisma.applicationQueue.findUniqueOrThrow({ where: { id }, select: { applicationId: true } });
+            await ApplicationStateMachine.transition({
+                applicationId,
+                newStatus: "APPLIED",
+                reason: "Application workflow completed successfully",
+                metadata,
+                actor: "QUEUE_WORKER",
             });
-
-            try {
-                await ApplicationStateMachine.transition({
-                    applicationId: queueRecord.applicationId,
-                    newStatus: "APPLIED",
-                    reason: "Application workflow completed successfully",
-                    metadata,
-                    actor: "QUEUE_WORKER",
-                });
-            } catch (stateErr) {
-                logger.debug({ stateErr }, "State machine transition failed during markCompleted");
-            }
-
-            return queueRecord;
-        } catch (err) {
-            logger.debug({ err }, "ApplicationQueueService.markCompleted error");
+            return await prisma.applicationQueue.update({
+                where: { id },
+                data: { status: "COMPLETED", completedAt: new Date(), lockedAt: null, lockedBy: null, lastError: null },
+            });
+        } catch (error) {
+            logger.error("Application could not be marked as sent", { queueId: id, error: String(error).slice(0, 300) });
             return null;
         }
     }
