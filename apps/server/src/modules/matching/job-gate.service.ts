@@ -76,6 +76,11 @@ class JobGateService {
         if (await prisma.application.count({ where: { userId, status: { in: SENT_STATUSES }, job: { url: { in: urls } } } }) > 0) {
             return { eligible: false, code: "ALREADY_APPLIED", message: "You have already applied to this job." };
         }
+        // Sent without a confirmation, under another record of the same job. The candidate has to settle that one first.
+        const unconfirmed = { userId, id: applicationId ? { not: applicationId } : undefined, status: { notIn: CLOSED_STATUSES }, checkpoint: { submitAttempted: true }, job: { url: { in: urls } } };
+        if (await prisma.application.count({ where: unconfirmed }) > 0) {
+            return { eligible: false, code: "ALREADY_APPLIED", message: "You may have applied to this job already. First answer whether that application arrived." };
+        }
 
         let scorecard: JobScorecard;
         try {

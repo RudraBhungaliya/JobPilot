@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "test": "node scripts/run-tests.mjs",
     "account:claim": "tsx scripts/claim-account.ts",
+    "submission:retract": "tsx scripts/retract-submission.ts",
     "install:browsers": "playwright install chromium"
   },
   "dependencies": {
