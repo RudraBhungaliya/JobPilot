@@ -46,22 +46,15 @@ class ApplicationRepository {
     });
   }
 
+  /** For lists. The profile, the resume text and the log of an application come with `findById`. */
   async findByUser(userId: string) {
     return prisma.application.findMany({
       where: { userId },
       include: {
-        job: { include: { company: true } },
-        resume: true,
+        job: { omit: { description: true }, include: { company: true } },
+        resume: { select: { id: true, title: true } },
         humanActions: true,
-        auditLogs: { orderBy: { createdAt: "desc" } },
         submissionProof: PROOF_SUMMARY,
-        user: {
-          include: {
-            profile: {
-              include: { educations: true, experiences: true },
-            },
-          },
-        },
       },
       orderBy: { updatedAt: "desc" },
     });

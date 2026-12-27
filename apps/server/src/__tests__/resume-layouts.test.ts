@@ -98,3 +98,15 @@ test("projects, certifications and languages are saved once", async (t) => {
     const profile = (await profileService.mergeResume(userId, data))!;
     assert.deepEqual([profile.profileProjects.length, profile.certifications.length, profile.languages.length, profile.zipCode], [1, 1, 2, "560034"]);
 });
+
+test("null characters in a file are left out", async () => {
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const directory = await mkdtemp(`${tmpdir()}/jobpilot-null-`);
+    try {
+        await writeFile(`${directory}/resume.txt`, "Asha\0 Rao\nEngineer\0");
+        assert.equal(await resumeExtractor.extract(`${directory}/resume.txt`), "Asha Rao\nEngineer");
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
