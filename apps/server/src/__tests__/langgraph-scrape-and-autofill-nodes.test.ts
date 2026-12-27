@@ -28,7 +28,7 @@ describe("LangGraph Web Scraping & Agentic AutoFill Nodes Audit Suite", () => {
         assert.ok("autoFill" in nodes, "autoFill node must be registered in agentGraph");
     });
 
-    it("2. Real discovery from career portals & open web feeds (Arbeitnow / RemoteOK / Portals)", async () => {
+    it("2. Real discovery from career portals", async () => {
         const results = await webScraperSource.search({ keyword: "Engineer" });
         assert.ok(Array.isArray(results), "Results must be an array");
         assert.ok(results.length > 0, "Should discover active tech requisitions");

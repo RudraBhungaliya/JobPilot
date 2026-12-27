@@ -2,9 +2,15 @@ import { prisma, Prisma } from "@jobpilot/database";
 import type { CollectedOpening } from "./job-board.clients.js";
 import { locationAliases } from "./opening-location.js";
 import { parseQuery } from "./opening-query.js";
+import { NOT_A_VACANCY } from "./vacancy.js";
 
 /** Openings not seen for this long are treated as closed even if their board is unreachable. */
 export const OPENING_MAX_AGE_DAYS = 7;
+/** Boards are read every six hours. An opening is shown only if its employer listed it this recently. */
+const LISTED_WITHIN_DAYS = 2;
+/** Employers leave adverts up for years to collect resumes. */
+const POSTED_WITHIN_DAYS = 180;
+const NOT_A_VACANCY_SQL = NOT_A_VACANCY.source.replace(/\\b/g, "\\y");
 const UPSERT_CHUNK = 100;
 
 export type EmployerCategory = "TIER_1_MNC" | "TIER_2_UNICORN" | "REMOTE";
@@ -137,8 +143,9 @@ class JobOpeningRepository {
 
     /** Rules that decide which openings a search returns. */
     private conditions(input: OpeningSearch) {
-        const oldest = new Date(Date.now() - OPENING_MAX_AGE_DAYS * 86_400_000);
-        const where: Prisma.Sql[] = [Prisma.sql`"closedAt" IS NULL AND "lastSeenAt" > ${oldest} AND ${APPLY_URL} ~* ${VALID_URL}`];
+        const oldest = new Date(Date.now() - LISTED_WITHIN_DAYS * 86_400_000);
+        const where: Prisma.Sql[] = [Prisma.sql`"closedAt" IS NULL AND "lastSeenAt" > ${oldest} AND ${APPLY_URL} ~* ${VALID_URL}
+            AND ("publishedAt" IS NULL OR "publishedAt" > ${new Date(Date.now() - POSTED_WITHIN_DAYS * 86_400_000)}) AND "title" !~* ${NOT_A_VACANCY_SQL}`];
         if (input.sources) where.push(Prisma.sql`"source" = ANY(${input.sources})`);
         if (input.indiaOnly) where.push(Prisma.sql`"indiaCompatible"`);
 

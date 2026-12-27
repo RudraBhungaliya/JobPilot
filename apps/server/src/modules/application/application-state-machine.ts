@@ -3,6 +3,7 @@ import type { ApplicationStatus } from "@jobpilot/database";
 import agentRunStatusService from "../agent/agent-run-status.service.js";
 import emailService from "../notification/email.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
+import { describeProof, isProof, type SubmissionProof } from "./submission-proof.js";
 import { getWebUrl, resolveCandidateName, resolveRecipient } from "../notification/email-recipient.js";
 
 export interface StateTransitionRequest {
@@ -64,6 +65,7 @@ export class ApplicationStateMachine {
                     include: { company: true },
                 },
                 resume: true,
+                submissionProof: { select: { source: true } },
             },
         });
 
@@ -72,6 +74,7 @@ export class ApplicationStateMachine {
         }
 
         const currentStatus = application.status as ApplicationStatus;
+        const { proof, ...metadata } = (req.metadata ?? {}) as Record<string, any> & { proof?: SubmissionProof };
         const allowedTargets = VALID_TRANSITIONS[currentStatus] || [];
 
         // Evidence-backed transition enforcement and false-success prevention (Requirement 3)
@@ -83,16 +86,7 @@ export class ApplicationStateMachine {
                 );
             }
 
-            const confirmationCode =
-                (req.metadata?.confirmationCode as string) ||
-                (req.metadata?.confirmationId as string) ||
-                application.confirmationCode;
-            const hasEvidence =
-                Boolean(confirmationCode && confirmationCode.trim().length > 0) ||
-                Boolean(req.metadata?.verifiedSubmission) ||
-                Boolean(req.metadata?.submissionEvidence);
-
-            if (!hasEvidence) {
+            if (!isProof(proof) && !application.submissionProof) {
                 throw new Error(
                     `False-success prevention: Cannot transition application ${req.applicationId} to ${req.newStatus} without verified employer confirmation evidence or confirmation code.`
                 );
@@ -120,13 +114,26 @@ export class ApplicationStateMachine {
                 },
             });
 
+            // The first proof stays: a later attempt must not replace what the employer said.
+            if ((req.newStatus === "SUBMITTED" || req.newStatus === "APPLIED") && isProof(proof) && !application.submissionProof) {
+                await tx.submissionProof.create({
+                    data: {
+                        applicationId: req.applicationId,
+                        source: proof.source,
+                        text: proof.text,
+                        url: proof.url,
+                        screenshot: proof.screenshot && Buffer.from(proof.screenshot),
+                    },
+                });
+            }
+
             const transition = await tx.applicationStatusTransition.create({
                 data: {
                     applicationId: req.applicationId,
                     previousStatus: currentStatus,
                     newStatus: req.newStatus,
                     reason: req.reason || `Status updated to ${req.newStatus}`,
-                    metadata: req.metadata || {},
+                    metadata: proof ? { ...metadata, proofSource: proof.source } : metadata,
                     actor: req.actor || "SYSTEM",
                 },
             });
@@ -204,7 +211,7 @@ export class ApplicationStateMachine {
         if (req.newStatus === "WAITING_FOR_USER" || req.newStatus === "VERIFICATION_PENDING") {
             await this.notifyInterventionRequired(application, req);
         } else if (isEmailedTransition(currentStatus, req.newStatus)) {
-            await this.notifyStatusChange(application, updatedApp, req);
+            await this.notifyStatusChange(application, updatedApp, req, application.submissionProof?.source ?? proof?.source);
         }
 
         return { application: updatedApp, transition: transitionRecord };
@@ -261,7 +268,7 @@ export class ApplicationStateMachine {
         }
     }
 
-    private static async notifyStatusChange(application: any, updatedApp: any, req: StateTransitionRequest) {
+    private static async notifyStatusChange(application: any, updatedApp: any, req: StateTransitionRequest, source?: SubmissionProof["source"]) {
         const submitted = req.newStatus === "SUBMITTED" || req.newStatus === "APPLIED";
         try {
             if (submitted) {
@@ -272,13 +279,14 @@ export class ApplicationStateMachine {
             }
             await sendApplicationStatusEmail(application.id, req.newStatus, req.reason);
             if (submitted) {
+                const { title, message } = describeProof(source, `${application.job.title} at ${application.job.company.name}`);
                 await prisma.notification.create({
                     data: {
                         userId: application.userId,
                         applicationId: application.id,
                         type: "APPLICATION_SUBMITTED",
-                        title: `Application Submitted: ${application.job.title} at ${application.job.company.name}`,
-                        message: `Your application to ${application.job.company.name} was submitted. Confirmation reference: ${updatedApp.confirmationCode || "none provided by the employer"}`,
+                        title,
+                        message: updatedApp.confirmationCode ? `${message} Reference: ${updatedApp.confirmationCode}` : message,
                     },
                 });
             }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "@jobpilot/database";
-import { collectBoard, htmlToText } from "../modules/sources/job-board.clients.js";
+import { cleanPlace, collectBoard, htmlToText } from "../modules/sources/job-board.clients.js";
 import type { JobBoardDefinition } from "../modules/sources/job-boards.constants.js";
 import { JOB_BOARDS } from "../modules/sources/job-boards.constants.js";
 import repository from "../modules/sources/job-opening.repository.js";
@@ -32,6 +32,14 @@ test("Location rules", () => {
     assert.equal(classifyLocation("Remote - US").indiaCompatible, false);
     assert.equal(classifyLocation("Remote, Worldwide").indiaCompatible, true);
     assert.equal(classifyLocation("Remote").indiaCompatible, true);
+});
+
+test("Addresses are tidied", () => {
+    assert.equal(cleanPlace("pune, , India"), "Pune, India");
+    assert.equal(cleanPlace("(do not use) Mumbai Nirlon Know. Pk B7"), "Mumbai Nirlon Know. Pk B7");
+    assert.equal(cleanPlace("Hyderabad, //TS, India"), "Hyderabad, TS, India");
+    assert.equal(cleanPlace("Bengaluru, KA, India"), "Bengaluru, KA, India");
+    assert.equal(cleanPlace(null), "");
 });
 
 test("Query rules", () => {

@@ -1,4 +1,6 @@
 import { prisma } from "@jobpilot/database";
+import { UNCONFIRMED } from "../agent/tools/form.tool.js";
+import { describeProof, isProof, type SubmissionProof } from "./submission-proof.js";
 import type { ApplicationStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
@@ -406,13 +408,13 @@ export class AutoApplyService {
                         reason: "The candidate confirmed that the application was submitted.",
                         actor: "USER",
                     });
-                    await this.complete(queueJobId, fullApp, { submissionEvidence: "Confirmed by the candidate", method: "CANDIDATE" });
+                    await this.complete(queueJobId, fullApp, { source: "CANDIDATE", text: "You confirmed that the employer received it." });
                     return true;
                 }
                 if (checkpoint.submitAttempted) {
                     // Sending it again could apply twice, so only the candidate can allow that.
                     if (outcome !== "retry") {
-                        return await this.pause(queueJobId, fullApp, "unconfirmed", "The application was sent, but the employer's site did not confirm it.");
+                        return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED);
                     }
                     await checkpoints.allowResubmission(fullApp.id);
                 }
@@ -566,14 +568,9 @@ export class AutoApplyService {
             // It sends at once and leaves nothing to check, so it is not used when the candidate has to approve.
             const apiResult = isApproved ? null : await applyAdapterRegistry.tryApiApply(adapterInput);
             if (apiResult?.success === true) {
-                console.log(`[AutoApplyService] ✅ Official API apply succeeded for #${fullApp.id}`);
-                await this.complete(queueJobId, fullApp, {
-                    atsProvider,
-                    confirmationId: apiResult.confirmationId,
-                    confirmationCode: apiResult.confirmationId,
-                    verifiedSubmission: true,
-                    method: "API",
-                });
+                // Sent, so it is never sent again, but without the employer's reference nothing shows that it arrived.
+                if (!apiResult.confirmationId) return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED);
+                await this.complete(queueJobId, fullApp, { source: "EMPLOYER", text: `Reference ${apiResult.confirmationId}`, url: jobUrl }, { atsProvider, confirmationId: apiResult.confirmationId, method: "API" });
                 return true;
             }
 
@@ -594,19 +591,9 @@ export class AutoApplyService {
                 isApproved,
             });
 
-            if (result.success === true && result.status === "SUBMITTED") {
-                await this.complete(queueJobId, fullApp, {
-                    atsProvider,
-                    confirmationId: result.confirmationId,
-                    confirmationCode: result.confirmationId,
-                    verifiedSubmission: true,
-                    metadata: result.metadata,
-                    method: "PLAYWRIGHT",
-                });
-                return true;
-            }
-            if (result.stop === "already_applied") {
-                await this.complete(queueJobId, fullApp, { atsProvider, alreadyApplied: true, submissionEvidence: "The employer already has this application on file" });
+            if (result.success || result.stop === "already_applied") {
+                if (!isProof(result.proof)) return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED, result);
+                await this.complete(queueJobId, fullApp, result.proof, { atsProvider, confirmationId: result.confirmationId, metadata: result.metadata, method: "PLAYWRIGHT" });
                 return true;
             }
 
@@ -652,21 +639,17 @@ export class AutoApplyService {
         return false;
     }
 
-    private async complete(queueJobId: string, application: any, evidence: Record<string, unknown>): Promise<void> {
+    private async complete(queueJobId: string, application: any, proof: SubmissionProof, details: Record<string, unknown> = {}): Promise<void> {
         const role = `${application.job.title} at ${application.job.company?.name || "Company"}`;
-        await applicationQueueService.markCompleted(queueJobId, { ...evidence, jobUrl: application.job.url, completedAt: new Date().toISOString() });
+        const saved = await applicationQueueService.markCompleted(queueJobId, { ...details, proof, jobUrl: application.job.url, completedAt: new Date().toISOString() });
+        // The candidate is told only what was saved. The caller then asks them, and nothing is sent again.
+        if (saved === null) throw new Error("The result of your application could not be saved.");
         await checkpoints.clear(application.id);
         await auditService.create(application.userId, {
             action: "APPLICATION_SUBMITTED",
-            description: `Application submitted for ${role}`,
+            description: describeProof(proof.source, role).message,
             applicationId: application.id,
             jobId: application.jobId,
-        });
-        await notificationService.create(application.userId, {
-            type: evidence.alreadyApplied ? "APPLICATION_STATUS" : "APPLICATION_SUBMITTED",
-            title: evidence.alreadyApplied ? "Application Already on File" : "Application Submitted Successfully",
-            message: evidence.alreadyApplied ? `The employer already has your application for ${role}.` : `Your application for ${role} was submitted.`,
-            applicationId: application.id,
         });
     }
 

@@ -27,6 +27,7 @@ interface CheckpointApplication {
   status: string;
   failureReason?: string | null;
   confirmationCode?: string;
+  submissionProof?: { source: "EMPLOYER" | "EMPLOYER_ON_FILE" | "CANDIDATE"; text: string; url: string | null; createdAt: string };
   checkpoint: Checkpoint | null;
 }
 
@@ -70,6 +71,7 @@ export default function CheckpointPage() {
   const [error, setError] = useState<string | null>(null);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [pictureMissing, setPictureMissing] = useState(false);
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`/api/v1/applications/${encodeURIComponent(id)}${path}`, {
@@ -96,6 +98,7 @@ export default function CheckpointPage() {
   }, [request, token]);
 
   const status = application?.status ?? "";
+  const proof = application?.submissionProof;
   const inProgress = application !== null && ![...SENT, ...WAITING, ...STOPPED].includes(status);
 
   useEffect(() => {
@@ -196,9 +199,21 @@ export default function CheckpointPage() {
         )}
 
         {SENT.includes(status) && (
-          <Notice icon={<CheckCircle2 className="h-5 w-5 text-[#248A3D]" aria-hidden />} title="Your application was sent">
-            {application?.confirmationCode ? <>The employer&apos;s reference is <strong>{application.confirmationCode}</strong>.</> : "The employer did not give a reference number."}
-          </Notice>
+          proof && proof.source !== "CANDIDATE" ? (
+            <Notice icon={<CheckCircle2 className="h-5 w-5 text-[#248A3D]" aria-hidden />} title={proof.source === "EMPLOYER" ? "The employer confirmed your application" : "The employer already has your application"}>
+              <p>Their site said:</p>
+              <blockquote className="my-2 border-l-2 border-[#34C759] pl-3 text-[#1D1D1F]">{proof.text}</blockquote>
+              <p>{new Date(proof.createdAt).toLocaleString()}. {application?.confirmationCode ? <>Reference: <strong>{application.confirmationCode}</strong>.</> : "They did not give a reference number."} Not every employer also sends an email.</p>
+              {pictureMissing ? <p className="mt-2">No picture of the page was saved.</p> : (
+                // eslint-disable-next-line @next/next/no-img-element -- private and loaded once
+                <img src={`/api/v1/applications/${encodeURIComponent(id)}/confirmation${token ? `?token=${encodeURIComponent(token)}` : ""}`} alt="The employer's page after your application was sent" onError={() => setPictureMissing(true)} className="mt-3 w-full rounded-xl border border-[#E5E7EB]" />
+              )}
+            </Notice>
+          ) : (
+            <Notice icon={<AlertTriangle className="h-5 w-5 text-[#C97700]" aria-hidden />} title="You marked this application as sent">
+              JobPilot has not seen a confirmation from the employer.
+            </Notice>
+          )
         )}
         {STOPPED.includes(status) && (
           <Notice icon={<AlertTriangle className="h-5 w-5 text-[#B3261E]" aria-hidden />} title="This application has ended">

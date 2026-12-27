@@ -170,6 +170,8 @@ export interface ApplicationTrackerItem {
   checkpointUrl?: string;
   reason?: string;
   step?: string;
+  /** Sent according to the candidate, and not confirmed by the employer. */
+  unconfirmed?: boolean;
   questions?: Array<{ selector: string; label: string; type?: string; hint?: string; required?: boolean }>;
 }
 
@@ -550,14 +552,17 @@ function Cockpit() {
             checkpointUrl: item.canonicalUrl || item.jobUrl || item.job?.url || item.url,
             step: item.status === "WAITING_FOR_USER"
               ? (item.failureReason || "Human verification or security challenge required")
-              : item.status === "SUBMITTED"
-              ? "Verified confirmation on official employer portal"
+              : mappedStatus === "SUBMITTED"
+              ? (item.submissionProof?.source === "EMPLOYER" ? `Employer confirmed: \u201c${item.submissionProof.text}\u201d`
+                : item.submissionProof?.source === "EMPLOYER_ON_FILE" ? "The employer already had your application"
+                : "You marked it as sent. The employer has not confirmed it to JobPilot.")
               : mappedStatus === "SAVED"
               ? "Saved. Not in the queue."
               : mappedStatus === "ARCHIVED" || mappedStatus === "FAILED"
               ? (item.failureReason || "No reason was recorded")
               : `Application status: ${item.status}`,
             reason: item.failureReason,
+            unconfirmed: mappedStatus === "SUBMITTED" && !(item.submissionProof && item.submissionProof.source !== "CANDIDATE"),
             questions: mappedQuestions,
           };
         });
@@ -2294,7 +2299,9 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                             <span className="font-semibold text-[#1D1D1F] text-sm">{app.title}</span>
                             <span className="font-normal text-[#6E6E73]">• {app.company}</span>
                             <span className={`text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full ${
-                              app.status === "SUBMITTED"
+                              app.unconfirmed
+                                ? "bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30"
+                                : app.status === "SUBMITTED"
                                 ? "bg-[#34C759]/10 text-[#248A3D] border border-[#34C759]/25"
                                 : needsCandidate(app.status)
                                 ? "bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse"
@@ -2304,12 +2311,12 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                                 ? "bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB]"
                                 : "bg-[#F5F5F7] text-[#1D1D1F]"
                             }`}>
-                              {TRACKER_LABELS[app.status]}
+                              {app.unconfirmed ? "Not confirmed" : TRACKER_LABELS[app.status]}
                             </span>
                           </div>
 
                           <div className="text-[11px] text-[#6E6E73] flex flex-wrap items-center gap-2">
-                            <span className={app.status === "RUNNING" ? "text-[#0071E3] font-medium" : app.status === "SUBMITTED" ? "text-[#248A3D] font-medium" : ""}>
+                            <span className={app.status === "RUNNING" ? "text-[#0071E3] font-medium" : app.unconfirmed ? "text-[#C97700] font-medium" : app.status === "SUBMITTED" ? "text-[#248A3D] font-medium" : ""}>
                               {app.step || (app.status === "QUEUED" ? "Waiting for its turn" : "Application in queue")}
                             </span>
                             <span>•</span>
@@ -2333,6 +2340,12 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                             >
                               <ShieldAlert className="w-3.5 h-3.5" />
                               <span>{app.status === "NEEDS_SIGN_IN" ? "Sign In" : "Verify & Resume"}</span>
+                            </button>
+                          )}
+
+                          {app.status === "SUBMITTED" && !app.unconfirmed && (
+                            <button onClick={() => router.push(`/checkpoint/${app.id}`)} className="rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-semibold text-[#0071E3] transition hover:bg-[#F5F5F7] cursor-pointer">
+                              View proof
                             </button>
                           )}
 

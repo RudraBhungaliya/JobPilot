@@ -8,7 +8,7 @@ import { findFormRoot, scanFields, type FormField, type FormPage } from "../../b
 import {
     asksForPassword, detectHumanVerification, detectSignIn, findButton, isPostingClosed, OTP_SELECTOR, waitForContent, type HumanVerification,
 } from "../../browser/form/page-state.js";
-import submissionVerificationTool from "./submission-verification.tool.js";
+import submissionVerificationTool, { type PageBefore } from "./submission-verification.tool.js";
 
 export type { FormField, FormPage } from "../../browser/form/form-scanner.js";
 
@@ -29,6 +29,8 @@ export interface MissingField {
 
 /** Why the application stopped. Everything except "closed" waits for the candidate. */
 export type StopKind = "approval" | "challenge" | "sign_in" | "missing_fields" | "unconfirmed" | "already_applied" | "closed" | "error";
+
+export const UNCONFIRMED = "JobPilot pressed the submit button, but the employer's site did not confirm that your application arrived.";
 
 export interface ApplicationProgress {
     url: string;
@@ -69,6 +71,9 @@ export interface CompleteApplicationResult {
     stop?: StopKind;
     confirmationId?: string;
     confirmationUrl?: string;
+    /** The employer's own words, and a picture of them. */
+    confirmationText?: string;
+    screenshot?: Uint8Array;
     reason?: string;
     filledCount: number;
     fillResults: FormFillResult[];
@@ -338,15 +343,24 @@ class FormTool {
             const waiting = unapproved();
             if (waiting) return waiting;
 
-            const before = await submissionVerificationTool.readText(page).catch(() => "");
+            const before = { text: await submissionVerificationTool.readText(page), url: page.url() };
             await bringIntoView(submit);
             await progress(step, true);
             await submit.click({ timeout: 10_000 });
             const outcome = await this.awaitOutcome(page, before, options.submitWaitMs ?? SUBMIT_WAIT_MS);
             if (outcome.verified) {
-                return finish({ success: true, reason: outcome.reason, confirmationId: outcome.confirmationId, confirmationUrl: outcome.confirmationUrl });
+                return finish({
+                    success: true,
+                    reason: outcome.reason,
+                    confirmationId: outcome.confirmationId,
+                    confirmationUrl: outcome.confirmationUrl,
+                    confirmationText: outcome.text,
+                    screenshot: await submissionVerificationTool.capture(page, outcome.text ?? ""),
+                });
             }
-            if (outcome.reason === "already applied") return finish({ stop: "already_applied", reason: "already applied" });
+            if (outcome.reason === "already applied") {
+                return finish({ stop: "already_applied", reason: "already applied", confirmationText: outcome.text, screenshot: await submissionVerificationTool.capture(page, outcome.text ?? "") });
+            }
             if (outcome.challenge) {
                 await progress(step);
                 return finish({ stop: "challenge", humanVerification: outcome.challenge, reason: outcome.challenge.message });
@@ -360,7 +374,7 @@ class FormTool {
                 await progress(step + 1);
                 continue;
             }
-            return finish({ stop: "unconfirmed", reason: "The application was sent, but the employer's site did not confirm it." });
+            return finish({ stop: "unconfirmed", reason: UNCONFIRMED });
         }
         return finish({ stop: "error", reason: "The employer's form has more steps than expected." });
     }
@@ -402,8 +416,8 @@ class FormTool {
         return FormTool.invalidFields(current);
     }
 
-    private async awaitOutcome(page: Page, before: string, waitMs: number): Promise<{
-        verified: boolean; reason: string; confirmationId?: string; confirmationUrl?: string;
+    private async awaitOutcome(page: Page, before: PageBefore, waitMs: number): Promise<{
+        verified: boolean; reason: string; text?: string; confirmationId?: string; confirmationUrl?: string;
         challenge?: HumanVerification; rejected: MissingField[]; newStep?: boolean;
     }> {
         const url = page.url();

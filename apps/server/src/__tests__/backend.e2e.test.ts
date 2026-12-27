@@ -262,7 +262,7 @@ test("Human Verification and Outsider Data Detection", async (t) => {
 });
 
 test("Job Sources and Live Openings Crawling", async (t) => {
-    const { googleSource, remoteSource, greenhouseSource, ashbySource, sourceService, sourceRegistry } = await import("../modules/sources/index.js");
+    const { googleSource, greenhouseSource, ashbySource, sourceService, sourceRegistry } = await import("../modules/sources/index.js");
 
     sourceRegistry.initialize();
 
@@ -287,15 +287,6 @@ test("Job Sources and Live Openings Crawling", async (t) => {
                 assert.ok(jobs[0].url.startsWith("http"));
                 assert.ok(jobs[0].company.length > 0);
             }
-        } catch {
-            assert.ok(true, "Handled network timeout gracefully");
-        }
-    });
-
-    await t.test("Remote source searches live remote openings", async () => {
-        try {
-            const remoteJobs = await remoteSource.search({ keyword: "engineer", remote: true });
-            assert.ok(Array.isArray(remoteJobs));
         } catch {
             assert.ok(true, "Handled network timeout gracefully");
         }
