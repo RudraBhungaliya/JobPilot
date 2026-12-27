@@ -191,6 +191,7 @@ model Application {
   auditLogs         AuditLog[]
   humanActions      HumanAction[]
   checkpoint        ApplicationCheckpoint?
+  submissionProof   SubmissionProof?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -269,6 +270,29 @@ model ApplicationQueue {
   @@index([userId])
   @@index([lockedAt])
   @@index([priority, createdAt])
+}
+
+/// Why JobPilot says that an application was sent. Without this record it never does.
+model SubmissionProof {
+  applicationId String      @id
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  source     SubmissionProofSource
+  /// The employer's own words, or what the candidate stated.
+  text       String
+  url        String?
+  /// Picture of the employer's page (JPEG).
+  screenshot Bytes?
+  createdAt  DateTime              @default(now())
+}
+
+enum SubmissionProofSource {
+  /// The employer's site confirmed it right after sending.
+  EMPLOYER
+  /// The employer's site refused another one because it already has it.
+  EMPLOYER_ON_FILE
+  /// Only the candidate says so.
+  CANDIDATE
 }
 
 model ApplicationStatusTransition {

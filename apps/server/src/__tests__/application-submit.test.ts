@@ -115,6 +115,56 @@ test("Applications stop at a checkpoint and continue after the candidate acts", 
         assert.equal(forms.submissions.length, 2);
     });
 
+    await t.test("only the employer's own confirmation counts, and it is kept", async () => {
+        const proofOf = (id: string) => prisma.submissionProof.findUnique({ where: { applicationId: id } });
+        const wait = (formTool as any).awaitOutcome.bind(formTool);
+        const quick = t.mock.method(formTool as any, "awaitOutcome", (page: unknown, before: unknown) => wait(page, before, 2_000));
+        try {
+            for (const path of ["/says-later", "/toast-only", "/mixed"]) {
+                const id = await start(path);
+                const paused = await read(id);
+                assert.equal(paused.status, "WAITING_FOR_USER", path);
+                assert.equal(paused.checkpoint?.kind, "unconfirmed", path);
+                assert.equal(paused.appliedAt, null, path);
+                assert.equal(await proofOf(id), null, path);
+                assert.equal(await prisma.notification.count({ where: { applicationId: id, type: "APPLICATION_SUBMITTED" } }), 0, path);
+            }
+        } finally {
+            quick.mock.restore();
+        }
+
+        const polite = await start("/polite");
+        assert.equal((await read(polite)).status, "APPLIED");
+        const proof = (await proofOf(polite))!;
+        assert.equal(proof.source, "EMPLOYER");
+        assert.equal(proof.text, "Thank you for your interest in joining the Everpure team!");
+        assert.deepEqual([...proof.screenshot!.slice(0, 2)], [0xff, 0xd8], "a picture of the page");
+        const [told, ...more] = await prisma.notification.findMany({ where: { applicationId: polite, type: "APPLICATION_SUBMITTED" } });
+        assert.match(told!.message, /employer's site confirmed it/);
+        assert.equal(more.length, 0, "told once");
+
+        const onFile = await start("/on-file");
+        assert.equal((await read(onFile)).status, "APPLIED");
+        assert.equal((await proofOf(onFile))?.source, "EMPLOYER_ON_FILE");
+
+        const silent = await start("/silent?word");
+        await act(silent, { submission_outcome: "submitted" });
+        assert.equal((await proofOf(silent))?.source, "CANDIDATE");
+        assert.match((await prisma.notification.findFirstOrThrow({ where: { applicationId: silent, type: "APPLICATION_SUBMITTED" } })).message, /has not seen a confirmation/);
+
+        const saved = await start("/silent?manual");
+        for (const status of ["APPLIED", "SUBMITTED"] as const) {
+            await assert.rejects(applicationService.updateApplication(saved, { status }), /employer's confirmation/, "nobody can set it by hand");
+        }
+
+        const failing = t.mock.method(applicationQueueService, "markCompleted", async () => null);
+        const lost = await start("/simple?lost");
+        failing.mock.restore();
+        assert.equal((await read(lost)).checkpoint?.kind, "unconfirmed", "a result that was not saved is not reported as sent");
+        assert.equal(await prisma.notification.count({ where: { applicationId: lost, type: "APPLICATION_SUBMITTED" } }), 0);
+        forms.submissions.length = 0;
+    });
+
     await t.test("a crash after pressing submit asks the candidate", async () => {
         const job = await createJob("/simple");
         const { id } = await prisma.application.create({ data: { userId, jobId: job.id, resumeId, status: "QUEUED" } });

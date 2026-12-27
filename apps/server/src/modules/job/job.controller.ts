@@ -12,7 +12,6 @@ import jobMatchingService from "../matching/job-matching.service.js";
 import { MIN_LISTED_SCORE, buildCandidateFit, diversify, findUnsuitable, isTechnicalRole, vacancyKey, type UnsuitableReason } from "../matching/job-suitability.js";
 import { employerCategory, type EmployerCategory, type OpeningSummary } from "../sources/job-opening.repository.js";
 import liveAtsService, { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
-import jsearchSource from "../sources/jsearch.source.js";
 import logger from "../../core/logger/logger.js";
 import crawlerService from "../crawler/crawler.service.js";
 import { crawlSchema } from "../crawler/crawler.validators.js";
@@ -77,13 +76,12 @@ class JobController {
 
             // Jobs that need checking are read together, so the total and every page come from the same list.
             const countStored = (name?: EmployerCategory) => (accept ? 0 : liveAtsService.countSources(EMPLOYER_SOURCES, { ...input, category: name }));
-            const [stored, everyMatch, large, medium, inCategory, external, totalOpen] = await Promise.all([
+            const [stored, everyMatch, large, medium, inCategory, totalOpen] = await Promise.all([
                 liveAtsService.searchSources(EMPLOYER_SOURCES, accept ? input : { ...input, category, offset }, needed, accept),
                 countStored(), countStored("TIER_1_MNC"), countStored("TIER_2_UNICORN"), category === "REMOTE" ? countStored(category) : 0,
-                req.user && keyword && !filtered && page === 1 && !category ? jsearchSource.search(input) : Promise.resolve([]),
                 liveAtsService.countSources(EMPLOYER_SOURCES, { keyword: "" }),
             ]);
-            const jobs = [...new Map([...external, ...stored].map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
+            const jobs = [...new Map(stored.map((job) => [job.url.replace(/\/$/, "").toLowerCase(), job])).values()];
 
             let ranked = jobs.map((job) => ({
                 job,

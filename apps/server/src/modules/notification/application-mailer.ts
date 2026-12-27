@@ -27,6 +27,7 @@ export async function sendApplicationStatusEmail(
                 user: { include: { profile: true } },
                 job: { include: { company: true } },
                 resume: true,
+                submissionProof: { select: { source: true } },
             },
         });
         if (!application?.user || !application.job?.company) return null;
@@ -42,6 +43,7 @@ export async function sendApplicationStatusEmail(
             jobTitle: application.job.title,
             companyName: application.job.company.name,
             status: status as StatusAlertStatus,
+            proofSource: application.submissionProof?.source,
             details: details ?? undefined,
             confirmationCode: application.confirmationCode ?? undefined,
             jobLocation: application.job.location ?? undefined,

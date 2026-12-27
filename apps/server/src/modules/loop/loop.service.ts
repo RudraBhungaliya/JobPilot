@@ -85,7 +85,8 @@ export class LoopService {
           appliedCount: count(...SENT_STATUSES),
           inProgressCount: count("QUEUED", "RUNNING", "TAILORING", "RESUMED", "READY_TO_SUBMIT", "SUBMITTING", "RETRYING"),
           waitingUserCount: count("WAITING_FOR_USER", "VERIFICATION_PENDING", "REVIEW_REQUIRED"),
-          discoveredCount: loop.discoveredCount,
+          // Only jobs that are still open and fit. The stored number counts every job ever saved.
+          discoveredCount: applications.filter(({ job }) => job.tags.includes(loop.name)).length,
           interviewCount: count("INTERVIEW", "OFFER"),
         },
       };

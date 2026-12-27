@@ -1,5 +1,6 @@
 /**
- * Public job boards that JobPilot collects openings from.
+ * The career systems of employers that JobPilot collects openings from. Job
+ * aggregators do not belong here: their adverts cannot be verified.
  *
  * Every entry was confirmed to answer with open positions. A board that stops
  * answering is retried less and less often (see job-opening.sync.ts), so a
@@ -8,8 +9,7 @@
 
 export type BoardProvider =
     | "greenhouse" | "ashby" | "lever" | "workday" | "smartrecruiters" | "oracle" | "eightfold"
-    | "google" | "microsoft" | "amazon" | "apple"
-    | "arbeitnow" | "remoteok";
+    | "google" | "microsoft" | "amazon" | "apple";
 
 export interface JobBoardDefinition {
     /** Unique key, for example "greenhouse:stripe". */
@@ -152,6 +152,4 @@ export const JOB_BOARDS: readonly JobBoardDefinition[] = [
     ...simpleBoards("microsoft", { microsoft: "Microsoft" }),
     ...simpleBoards("amazon", { amazon: "Amazon" }),
     ...simpleBoards("apple", { apple: "Apple" }),
-    { key: "arbeitnow:feed", provider: "arbeitnow", slug: "feed", company: "Arbeitnow" },
-    { key: "remoteok:feed", provider: "remoteok", slug: "feed", company: "Remote OK" },
 ];

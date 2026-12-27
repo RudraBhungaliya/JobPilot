@@ -4,6 +4,7 @@ import { prisma } from "@jobpilot/database";
 import jobController from "../modules/job/job.controller.js";
 import { diversify, isTechnicalRole } from "../modules/matching/job-suitability.js";
 import { detectJobSkills } from "../modules/agent/evaluation/matching.service.js";
+import liveAts from "../modules/sources/live-ats.service.js";
 import repository from "../modules/sources/job-opening.repository.js";
 
 test("Engineering skills are found only in engineering jobs", () => {
@@ -39,7 +40,10 @@ test("Totals, pages and categories come from the database", async (t) => {
     await prisma.jobOpening.deleteMany({ where: { boardKey } });
     for (let id = 0; id < 230; id++) await add(id, { isRemote: id < 30 });
     await add(900, { closedAt: new Date() });
-    await add(901, { lastSeenAt: new Date(Date.now() - 8 * 86_400_000) });
+    await add(901, { lastSeenAt: new Date(Date.now() - 3 * 86_400_000) });
+    await add(904, { publishedAt: new Date(Date.now() - 200 * 86_400_000) });
+    await add(905, { title: `Join our Talent Community ${keyword}` });
+
     await add(902, { url: "", applyUrl: "" });
     await add(903, { url: "javascript:alert(1)" });
 
@@ -51,6 +55,13 @@ test("Totals, pages and categories come from the database", async (t) => {
         const first = await repository.search({ keyword, limit: 100 });
         const second = await repository.search({ keyword, limit: 100, offset: 100 });
         assert.equal(new Set([...first, ...second].map((opening) => opening.id)).size, 200);
+    });
+
+    await t.test("adverts from a repost site are never shown", async () => {
+        const { id } = await add(906, { source: "remoteok" });
+        assert.equal(await liveAts.countSources(undefined, { keyword }), 230);
+        assert.equal(await liveAts.countSources(["greenhouse", "remoteok"], { keyword }), 230);
+        await prisma.jobOpening.delete({ where: { id } });
     });
 
     await t.test("the search endpoint returns one page and the real total", async () => {
@@ -71,6 +82,6 @@ test("Totals, pages and categories come from the database", async (t) => {
     await t.test("openings without a usable address are closed, and missing apply addresses filled in", async () => {
         assert.equal(await repository.closeWithoutUrl(new Date(), [boardKey]), 2);
         assert.equal(await prisma.jobOpening.count({ where: { boardKey, closedAt: null, applyUrl: null } }), 0);
-        assert.equal(await repository.count({ keyword }), 230);
+        assert.equal(await liveAts.countSources(undefined, { keyword }), 230);
     });
 });

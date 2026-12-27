@@ -1,4 +1,5 @@
 import { prisma, Prisma } from "@jobpilot/database";
+import { PROOF_SUMMARY } from "./submission-proof.js";
 import agentRunStatusService from "../agent/agent-run-status.service.js";
 
 import type {
@@ -20,6 +21,7 @@ class ApplicationRepository {
         resume: true,
         humanActions: true,
         auditLogs: { orderBy: { createdAt: "desc" } },
+        submissionProof: PROOF_SUMMARY,
       },
     });
   }
@@ -32,6 +34,7 @@ class ApplicationRepository {
         resume: true,
         humanActions: true,
         auditLogs: { orderBy: { createdAt: "desc" } },
+        submissionProof: PROOF_SUMMARY,
         user: {
           include: {
             profile: {
@@ -51,6 +54,7 @@ class ApplicationRepository {
         resume: true,
         humanActions: true,
         auditLogs: { orderBy: { createdAt: "desc" } },
+        submissionProof: PROOF_SUMMARY,
         user: {
           include: {
             profile: {
@@ -78,6 +82,7 @@ class ApplicationRepository {
         resume: true,
         humanActions: true,
         auditLogs: { orderBy: { createdAt: "desc" } },
+        submissionProof: PROOF_SUMMARY,
       },
     });
   }
@@ -87,11 +92,9 @@ class ApplicationRepository {
 
     if (data.status !== undefined) updatePayload.status = data.status;
     if (data.attempts !== undefined) updatePayload.attempts = data.attempts;
-    if (data.appliedAt !== undefined) updatePayload.appliedAt = data.appliedAt;
     if (data.failureReason !== undefined) updatePayload.failureReason = data.failureReason;
     if (data.rejectionReason !== undefined) updatePayload.rejectionReason = data.rejectionReason;
     if (data.interviewRound !== undefined) updatePayload.interviewRound = data.interviewRound;
-    if (data.confirmationCode !== undefined) updatePayload.confirmationCode = data.confirmationCode;
     if (data.matchScore !== undefined) updatePayload.matchScore = data.matchScore;
 
     if (data.scorecard !== undefined) {
@@ -114,6 +117,7 @@ class ApplicationRepository {
         resume: true,
         humanActions: true,
         auditLogs: { orderBy: { createdAt: "desc" } },
+        submissionProof: PROOF_SUMMARY,
       },
     });
     if (data.status !== undefined) await agentRunStatusService.syncForApplication(id);

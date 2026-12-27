@@ -85,7 +85,6 @@ const EnvSchema = z.object({
 
   PROXY_URL: z.string().optional(),
 
-  JSEARCH_API_KEY: z.string().optional(),
   GOOGLE_JOBS_API_KEY: z.string().optional(),
 
   LLM_PROVIDER: z
@@ -159,7 +158,6 @@ const EnvSchema = z.object({
     .default("true")
     .transform((v) => v === "true" || v === "1"),
 
-  JOB_SOURCE_ENDPOINT: z.string().optional(),
 
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z

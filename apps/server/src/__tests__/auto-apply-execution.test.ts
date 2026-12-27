@@ -176,6 +176,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
         (prisma as any).application.findFirst = async () => ({
             id: "app-prior-submitted",
             status: "SUBMITTED",
+            proof: { source: "EMPLOYER" as const, text: "Thank you for applying!" },
         });
 
         ApplicationStateMachine.transition = async (req: any) => {
@@ -426,6 +427,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
         applyService.applyWithAdapter = async () => ({
             success: true,
             status: "SUBMITTED",
+            proof: { source: "EMPLOYER" as const, text: "Thank you for applying!" },
             confirmationId: "CONF-PORTAL-9876",
             metadata: { ats: "Lever", verified: true },
         });

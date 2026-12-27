@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import formTool, { type MissingField, type StopKind } from "../../agent/tools/form.tool.js";
 import { findFormRoot } from "../../browser/form/form-scanner.js";
 import { detectHumanVerification, detectSignIn, findButton, waitForContent } from "../../browser/form/page-state.js";
+import type { SubmissionProof } from "../../application/submission-proof.js";
 import checkpoints from "../../application/application-checkpoint.service.js";
 
 export interface ATSExecutionContext {
@@ -29,6 +30,8 @@ export interface ATSExecutionResult {
     status: "SUBMITTED" | "WAITING_FOR_USER" | "FAILED";
     stop?: StopKind;
     confirmationId?: string;
+    /** What the employer's site said. Without it nothing counts as sent. */
+    proof?: SubmissionProof;
     requiresHumanVerification?: boolean;
     verificationType?: string;
     failureReason?: string;
@@ -86,6 +89,9 @@ export abstract class BaseATSAdapter {
             status: result.success ? "SUBMITTED" : result.stop === "closed" ? "FAILED" : "WAITING_FOR_USER",
             stop: result.stop,
             confirmationId: result.confirmationId,
+            proof: result.confirmationText && (result.success || result.stop === "already_applied")
+                ? { source: result.success ? "EMPLOYER" : "EMPLOYER_ON_FILE", text: result.confirmationText, url: result.confirmationUrl, screenshot: result.screenshot }
+                : undefined,
             requiresHumanVerification: result.humanVerification.detected || undefined,
             verificationType: result.stop === "approval" ? "SUBMISSION_APPROVAL" : result.humanVerification.type,
             failureReason: result.success ? undefined : result.reason,
