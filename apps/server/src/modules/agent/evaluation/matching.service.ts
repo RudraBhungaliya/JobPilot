@@ -64,6 +64,30 @@ export const KNOWN_TECH_SKILLS: Array<{ name: string; pattern: RegExp }> = [
     { name: "Terraform", pattern: /\bterraform\b/i },
 ];
 
+/** Named only in titles: in a description they are often one of several choices. */
+const TITLE_PLATFORMS: Array<{ name: string; pattern: RegExp; knownBy: string[] }> = [
+    { name: ".NET", pattern: /\.net\b|\bdot\s?net\b/i, knownBy: [".net", "asp.net", ".net core", "dotnet", "c#"] },
+    { name: "iOS", pattern: /\bios\b/i, knownBy: ["ios", "swift", "swiftui", "objective-c"] },
+    { name: "Android", pattern: /\bandroid\b/i, knownBy: ["android", "kotlin", "jetpack compose"] },
+    { name: "PHP", pattern: /\bphp\b|\blaravel\b/i, knownBy: ["php", "laravel"] },
+    { name: "Ruby", pattern: /\bruby\b|\brails\b/i, knownBy: ["ruby", "ruby on rails", "rails"] },
+    { name: "Scala", pattern: /\bscala\b/i, knownBy: ["scala"] },
+    { name: "Salesforce", pattern: /\bsalesforce\b/i, knownBy: ["salesforce", "apex"] },
+    { name: "SAP", pattern: /\bsap\b|\babap\b/i, knownBy: ["sap", "abap"] },
+    { name: "ServiceNow", pattern: /\bservice\s?now\b/i, knownBy: ["servicenow"] },
+];
+
+/** The technologies that a title is about, when the candidate knows none of them. "Fullstack Engineer (.Net)" is a .NET job. */
+export function unknownTitleStack(title: string, candidateSkills: string[]): string[] {
+    if (!isTechnicalRole(title)) return [];
+    const own = new Set(candidateSkills.flatMap((skill) => [skill.trim().toLowerCase(), canonicalSkill(skill).toLowerCase()]));
+    const named = [
+        ...TITLE_PLATFORMS.filter(({ pattern }) => pattern.test(title)).map(({ name, knownBy }) => ({ name, known: knownBy.some((skill) => own.has(skill)) })),
+        ...KNOWN_TECH_SKILLS.filter(({ pattern }) => pattern.test(title)).map(({ name }) => ({ name, known: own.has(name.toLowerCase()) })),
+    ];
+    return named.some(({ known }) => known) ? [] : named.map(({ name }) => name);
+}
+
 /** Technologies a posting names, or none when the job itself is not technical. */
 export function detectJobSkills(title: string, description: string): string[] {
     if (!isTechnicalRole(title)) return [];
