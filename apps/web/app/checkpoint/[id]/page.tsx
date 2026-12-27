@@ -233,7 +233,7 @@ export default function CheckpointPage() {
             <div>
               <h2 className="text-lg font-semibold">{isApproval ? "Ready to send" : HEADINGS[checkpoint?.kind ?? ""] ?? "Your input is needed"}</h2>
               <p className="mt-1 text-sm text-[#6E6E73]">
-                {saved.length > 0 ? `Your progress is saved: ${saved.length} ${saved.length === 1 ? "field is" : "fields are"} already filled in.` : "Nothing has been sent yet."}
+                {isUnconfirmed ? "It may have been sent already. Nothing is sent again unless you say so." : saved.length > 0 ? `Your progress is saved: ${saved.length} ${saved.length === 1 ? "field is" : "fields are"} already filled in.` : "Nothing has been sent yet."}
               </p>
             </div>
 
