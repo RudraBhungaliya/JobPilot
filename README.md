@@ -48,11 +48,11 @@ Traditional job automation scripts rely on brittle web-scraping heuristics, subm
 
 - **Autonomous Job Discovery & Ingestion**:
   - Openings are collected in the background and stored in PostgreSQL (`JobOpening`), so search is fast and keeps working when an employer's site is down.
-  - Openings that an employer removes are closed. Ones that a board stops listing are checked one by one, and closed ones are deleted after 30 days.
+  - Openings that an employer removes are closed, and ones that it has not listed for two days are hidden. Ones that a board stops listing are checked one by one, and closed ones are deleted after 30 days.
   - Candidates see only openings that fit their role, experience and location. The rest can still be shown.
   - An application is queued only if the job is on Greenhouse, Lever, Ashby or Workday, scores at least `MIN_QUEUE_MATCH_SCORE`, is confirmed open by the employer's board, and the daily limit is not reached.
   - Applications for closed or unsuitable jobs are archived every six hours, with the reason.
-  - Sources: Google, Microsoft, Amazon, Apple and Netflix; employers on Workday, Oracle, Eightfold, SmartRecruiters, Greenhouse, Lever and Ashby; and remote job feeds. JSearch is optional. The list is in `modules/sources/job-boards.constants.ts`.
+  - Sources: Google, Microsoft, Amazon, Apple and Netflix; employers on Workday, Oracle, Eightfold, SmartRecruiters, Greenhouse, Lever and Ashby. Every source is the employer's own career system. Job aggregators are not used, because their adverts cannot be verified. The list is in `modules/sources/job-boards.constants.ts`.
   - Search by role, skill, city, country, remote or anywhere, with synonyms such as SDE and software engineer.
 - **AI-Powered ATS Tailoring & Evaluation**:
   - LLM-assisted resume tailoring aligning candidate experiences to target job descriptions.

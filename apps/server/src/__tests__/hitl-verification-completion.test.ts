@@ -262,6 +262,7 @@ test("HITL & Verification Completion Flow Suite", async (t) => {
             userId: "u-cand-1",
             jobId: "j-1",
             status: "SUBMITTED",
+            proof: { source: "EMPLOYER" as const, text: "Thank you for applying!" },
             job: { id: "j-1", url: "https://boards.greenhouse.io/acme/jobs/1", title: "Dev", company: { name: "Acme" } },
             resume: { id: "res-1" },
         });

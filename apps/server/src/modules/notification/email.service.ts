@@ -3,6 +3,8 @@ import type { Transporter } from "nodemailer";
 import { prisma } from "@jobpilot/database";
 
 import logger from "../../core/logger/logger.js";
+import type { SubmissionProofSource } from "@jobpilot/database";
+import { describeProof } from "../application/submission-proof.js";
 import { getWebUrl } from "./email-recipient.js";
 import { renderEmail } from "./email.templates.js";
 
@@ -41,6 +43,8 @@ export interface ApplicationSummaryAlertInput {
     status: StatusAlertStatus;
     details?: string;
     confirmationCode?: string;
+    /** Who confirmed that it was sent. */
+    proofSource?: SubmissionProofSource;
     jobLocation?: string;
     applicationId?: string;
     userId?: string;
@@ -406,8 +410,9 @@ class EmailService {
     async sendApplicationStatusAlert(input: ApplicationSummaryAlertInput): Promise<EmailResult> {
         const submitted = input.status === "SUBMITTED" || input.status === "APPLIED";
         const role = `${input.jobTitle} at ${input.companyName}`;
+        const proof = describeProof(input.proofSource, role);
         const copy = {
-            SUBMITTED: { subject: `Application submitted: ${role}`, heading: "Your application was submitted", body: `JobPilot submitted your application for ${role} and the employer's site confirmed it.`, accent: "#059669" },
+            SUBMITTED: { subject: `${proof.title}: ${role}`, heading: proof.title, body: proof.message, accent: "#059669" },
             FAILED: { subject: `Application not submitted: ${role}`, heading: "Your application could not be submitted", body: `JobPilot could not submit your application for ${role}. You can retry it from your dashboard or apply on the employer's site.`, accent: "#dc2626" },
             WAITING_FOR_USER: { subject: `Action required: ${role}`, heading: "Your application needs you", body: `Your application for ${role} is paused until you respond.`, accent: "#d97706" },
             INTERVIEW: { subject: `Interview stage: ${role}`, heading: "Your application moved to interview", body: `Your application for ${role} is now at the interview stage.`, accent: "#2563eb" },

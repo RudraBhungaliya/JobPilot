@@ -1,4 +1,5 @@
 import { prisma } from "@jobpilot/database";
+import { readScreenshot } from "./submission-proof.js";
 import logger from "../../core/logger/logger.js";
 import { remoteInputSchema } from "../browser/remote-browser.js";
 import applyService, { LiveBrowserUnavailableError } from "../browser/apply.service.js";
@@ -63,22 +64,7 @@ class ApplicationController {
             });
         }
 
-        const token = (req.query?.token as string) || (req.headers["x-checkpoint-token"] as string);
-        let authorized = req.user?.id && application.userId === req.user.id;
-
-        if (!authorized && token) {
-            try {
-                const { verifyCheckpointToken } = await import("../auth/auth.tokens.js");
-                const verified = verifyCheckpointToken(token);
-                if (verified.applicationId === id && verified.userId === application.userId) {
-                    authorized = true;
-                }
-            } catch {
-                // Token invalid
-            }
-        }
-
-        if (!authorized) {
+        if (!(await this.mayRead(req, application))) {
             return res.status(403).json({
                 success: false,
                 message: "Unauthorized: Valid session or valid scoped checkpoint token required.",
@@ -89,6 +75,28 @@ class ApplicationController {
             success: true,
             data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId, application.jobUrl) },
         });
+    }
+
+    /** The owner, or someone with the link from the email about this application. */
+    private async mayRead(req: Request, application: { id: string; userId: string }): Promise<boolean> {
+        if (req.user?.id && application.userId === req.user.id) return true;
+        const token = (req.query?.token as string) || (req.headers["x-checkpoint-token"] as string);
+        if (!token) return false;
+        try {
+            const { verifyCheckpointToken } = await import("../auth/auth.tokens.js");
+            const verified = verifyCheckpointToken(token);
+            return verified.applicationId === application.id && verified.userId === application.userId;
+        } catch {
+            return false;
+        }
+    }
+
+    /** The picture of the employer's confirmation. */
+    async confirmationPicture(req: Request, res: Response) {
+        const application = await applicationService.getApplication(String(req.params.id));
+        const picture = application && await this.mayRead(req, application) ? await readScreenshot(application.id) : null;
+        if (!picture) return res.status(404).json({ success: false, message: "There is no picture of a confirmation." });
+        return res.set("Cache-Control", "private, no-store").type("jpeg").send(Buffer.from(picture));
     }
 
     /** Where the application stopped and what the candidate can do about it. */

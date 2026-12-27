@@ -72,6 +72,13 @@ const PAGES: Record<string, string> = {
     "/frame": page('<h1>Careers</h1><iframe src="/simple" width="600" height="400"></iframe>'),
     "/simple": simple(`${send("/simple")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
     "/silent": simple(send("/silent")),
+    // None of these say that the application arrived.
+    "/says-later": simple(`${send("/says-later")} document.body.innerHTML = '<h1>Almost there</h1><p>Once your application has been submitted, we will email you.</p><p>Have you already applied?</p><p>Thank you for your interest in joining us.</p>';`),
+    "/toast-only": simple(`${send("/toast-only")} document.body.insertAdjacentHTML('beforeend', '<p role="status">Application submitted successfully</p>');`),
+    "/mixed": simple(`${send("/mixed")} document.body.innerHTML = '<p>Thank you for applying!</p><p>Something went wrong. Your application was not saved.</p>';`),
+    // The words of a real employer, which confirm it without "submitted" or "received".
+    "/polite": simple(`${send("/polite")} document.body.innerHTML = '<p>Thank you for your interest in joining the Everpure team!</p><p>Now that you\u2019ve taken the first step by submitting your application, our team will carefully review your resume and qualifications.</p>';`),
+    "/on-file": simple(`${send("/on-file")} document.body.innerHTML = '<p>You have already applied for this job.</p>';`),
     "/refuses": simple("document.querySelector('[name=email]').setAttribute('aria-invalid', 'true');"),
     "/captcha": simple(send("/captcha"), '<div class="h-captcha" style="width:300px;height:80px">I am human</div>'),
     "/login": page('<form><label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>'),

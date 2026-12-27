@@ -75,7 +75,7 @@ test("Agent runs follow their applications, and nothing is sent without approval
         assert.equal(await run.status(), "RUNNING");
 
         await move(application.id, "SUBMITTING");
-        await move(application.id, "SUBMITTED", { confirmationCode: "ABC-1" });
+        await move(application.id, "SUBMITTED", { confirmationCode: "ABC-1", proof: { source: "EMPLOYER", text: "Thank you for applying!" } });
         assert.equal(await run.status(), "COMPLETED");
         assert.equal(await run.queue(), "COMPLETED");
         await move(application.id, "APPLIED");
@@ -103,14 +103,14 @@ test("Agent runs follow their applications, and nothing is sent without approval
         await move(second.id, "WAITING_FOR_USER");
         assert.equal(await run.status(), "WAITING_FOR_USER");
         await move(second.id, "SUBMITTING");
-        await move(second.id, "APPLIED", { confirmationCode: "ABC-2" });
+        await move(second.id, "APPLIED", { confirmationCode: "ABC-2", proof: { source: "EMPLOYER", text: "Thank you for applying!" } });
         assert.equal(await run.status(), "COMPLETED");
         assert.equal(await other.status(), "WAITING_FOR_USER");
     });
 
     await t.test("an application that finished before the run stopped does not leave it waiting", async () => {
         const application = await createApplication("SUBMITTING");
-        const run = await startRun([application.id], async () => { await move(application.id, "SUBMITTED", { confirmationCode: "ABC-3" }); });
+        const run = await startRun([application.id], async () => { await move(application.id, "SUBMITTED", { confirmationCode: "ABC-3", proof: { source: "EMPLOYER", text: "Thank you for applying!" } }); });
         assert.equal(run.result.status, "COMPLETED");
         assert.equal(await run.status(), "COMPLETED");
     });

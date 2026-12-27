@@ -165,7 +165,7 @@ test("End-to-End Autonomous Pipeline & Checkpoint Direct Submission Suite", asyn
       applicationId: testAppId,
       newStatus: "SUBMITTED",
       reason: "Autonomous submission verified by employer portal receipt.",
-      metadata: { confirmationCode: genuineEmployerReceipt },
+      metadata: { confirmationCode: genuineEmployerReceipt, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
       actor: "AGENT",
     });
 

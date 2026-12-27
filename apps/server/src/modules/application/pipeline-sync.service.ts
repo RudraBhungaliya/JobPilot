@@ -329,13 +329,21 @@ export class PipelineSyncService {
       where: { closedAt: null, OR: [{ url: { in: urls } }, { applyUrl: { in: urls } }] },
       select: { url: true, applyUrl: true },
     });
+    const misplaced: string[] = [];
     const listedUrls = new Set(listed.flatMap((opening) => [opening.url, opening.applyUrl]));
     const suitableJobs = jobs.filter((job) => {
       if (!listedUrls.has(job.url)) return false;
       const scorecard = jobMatchingService.matchJob(candidate, { ...job, company: job.company.name }, { targetJobTitles: loop.targetJobTitles });
       scores.set(job.id, scorecard.matchScore);
+      if (scorecard.unsuitable) misplaced.push(job.id);
       return !scorecard.unsuitable && scorecard.matchScore >= MIN_LISTED_SCORE;
     });
+
+    // Saved before the loop or the profile changed. They stay in the queue if the candidate chose them, but not under this loop.
+    for (const job of jobs.filter(({ id }) => misplaced.includes(id))) {
+      const sent = await prisma.application.count({ where: { jobId: job.id, status: { in: SENT_STATUSES } } });
+      if (sent === 0) await prisma.job.update({ where: { id: job.id }, data: { tags: job.tags.filter((tag) => tag !== loop.name) } });
+    }
 
     // 3. Sort jobs by matchScore descending (prioritize best matches for quota allocation)
     const sortedJobs = suitableJobs.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!);

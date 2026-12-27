@@ -1,6 +1,6 @@
 import { prisma } from "@jobpilot/database";
 import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, roleFitScore, vacancyKey, type CandidateFit } from "../matching/job-suitability.js";
-import { AUTO_APPLY_SOURCES, REMOTE_FEED_SOURCES } from "../sources/live-ats.service.js";
+import { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import liveAtsService from "../sources/live-ats.service.js";
 import type { SourceJob } from "../sources/source.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
@@ -135,8 +135,7 @@ export class LoopExecutionEngine {
 
       const allowed = (j: SourceJob) => {
         const comp = (j.company || "").toLowerCase().trim();
-        // Feeds republish adverts that cannot be verified with the employer.
-        if (REMOTE_FEED_SOURCES.includes(j.source)) return false;
+        if (!EMPLOYER_SOURCES.includes(j.source)) return false;
         if (excluded.some((ex) => comp.includes(ex))) {
           return false;
         }
@@ -442,10 +441,11 @@ export class LoopExecutionEngine {
     const found: SourceJob[] = [];
     for (const location of locations.length > 0 ? locations : [undefined]) {
       const jobs = await liveAtsService.searchSources(
-        AUTO_APPLY_SOURCES,
+        // Few internships are open at a time, so those on employers' own sites are offered as well.
+        fit.internshipsOnly ? EMPLOYER_SOURCES : AUTO_APPLY_SOURCES,
         { keyword: "", location, remote, indiaOnly: !location },
         500,
-        (opening) => roleFitScore(fit, opening.title) >= 90 && findUnsuitable(fit, opening) === null,
+        (opening) => roleFitScore(fit, opening.title) >= (fit.internshipsOnly ? 60 : 90) && findUnsuitable(fit, opening) === null,
       ).catch((error) => {
         logger.warn("LoopExecutionEngine: similar jobs could not be searched", { location, error: String(error).slice(0, 200) });
         return [];

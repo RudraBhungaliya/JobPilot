@@ -45,11 +45,9 @@ export const createApplicationSchema = z.object({
 export const updateApplicationSchema = z.object({
     status: z.enum(APPLICATION_STATUS_VALUES).optional(),
     attempts: z.number().int().optional(),
-    appliedAt: z.coerce.date().optional(),
     failureReason: z.string().nullable().optional(),
     rejectionReason: z.string().nullable().optional(),
     interviewRound: z.string().nullable().optional(),
-    confirmationCode: z.string().nullable().optional(),
     matchScore: z.number().int().optional(),
     scorecard: z.record(z.string(), z.unknown()).nullable().optional(),
     // Tailoring notes persisted by the AI for this specific application

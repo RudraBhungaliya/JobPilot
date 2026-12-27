@@ -32,6 +32,8 @@ router.get(
     ),
 );
 
+router.get("/:id/confirmation", optionalAuthMiddleware, applicationController.confirmationPicture.bind(applicationController));
+
 router.use(authMiddleware);
 
 router.post(
