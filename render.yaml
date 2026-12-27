@@ -1,0 +1,63 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# The API and the database. The web app runs on Vercel (apps/web/vercel.json).
+# In Render: New > Blueprint > this repository. Render asks for the values marked "sync: false".
+services:
+  # One instance only: the queue, the open employers' pages and the attempt
+  # limits live in this process.
+  - type: web
+    name: jobpilot-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # Chromium does not fit into 512 MB.
+    plan: 1c-2g
+    region: singapore
+    branch: main
+    autoDeployTrigger: checksPass
+    healthCheckPath: /health/ready
+    preDeployCommand: pnpm --dir /app db:migrate:deploy
+    maxShutdownDelaySeconds: 60
+    disk:
+      name: uploads
+      mountPath: /app/apps/server/uploads
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: jobpilot-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      # Both are the address of the web app: https://<project>.vercel.app
+      - key: WEB_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      # Render's own proxy stands in front.
+      - key: TRUST_PROXY
+        value: loopback,uniquelocal
+      - key: REQUIRE_SUBMISSION_APPROVAL
+        value: "true"
+      # Sized for 2 GB of memory.
+      - key: BROWSER_POOL_MAX
+        value: "2"
+      - key: QUEUE_CONCURRENCY
+        value: "1"
+      - key: REMOTE_BROWSER_MAX
+        value: "2"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: JSEARCH_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
+
+databases:
+  - name: jobpilot-db
+    plan: 0.1c-256mb
+    region: singapore
+    postgresMajorVersion: "16"
+    ipAllowList: []
