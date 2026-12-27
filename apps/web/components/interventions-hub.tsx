@@ -339,7 +339,7 @@ export function InterventionsHub({
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white bg-[#0071E3] hover:bg-[#2997FF] transition cursor-pointer disabled:opacity-50"
                         >
                           <AppWindow className="w-3.5 h-3.5" />
-                          <span>Open sign-in window</span>
+                          <span>Open sign-in page</span>
                         </button>
                         <button
                           type="button"
