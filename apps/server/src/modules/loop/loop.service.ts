@@ -2,6 +2,7 @@ import { prisma } from "@jobpilot/database";
 import liveAtsService from "../sources/live-ats.service.js";
 import loopExecutionEngine from "./loop-execution.engine.js";
 import { getEnv } from "../../config/env.js";
+import { AppError } from "../../core/errors/AppError.js";
 import logger from "../../core/logger/logger.js";
 import type { ApplicationStatus } from "@jobpilot/database";
 import { SENT_STATUSES } from "../matching/job-gate.service.js";
@@ -102,7 +103,7 @@ export class LoopService {
     });
 
     if (!loop) {
-      throw new Error("Job search loop not found.");
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     return loop;
@@ -114,7 +115,7 @@ export class LoopService {
     });
 
     if (!existing) {
-      throw new Error("Job search loop not found.");
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     if (data.resumeId && (await findUploadedResume(userId, data.resumeId))?.id !== data.resumeId) {
@@ -169,7 +170,7 @@ export class LoopService {
     });
 
     if (!existing) {
-      throw new Error("Job search loop not found.");
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     await prisma.jobSearchLoop.delete({
