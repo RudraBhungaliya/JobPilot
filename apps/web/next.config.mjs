@@ -18,13 +18,6 @@ const nextConfig = {
       ...(process.env.NODE_ENV === "production" ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }] : []),
     ],
   }],
-  // Straight to the API: a live connection would keep a function running for as
-  // long as the page is open, and functions do not accept large uploads.
-  rewrites: async () => ({
-    beforeFiles: process.env.JOBPILOT_API_URL
-      ? ["/api/v1/events", "/api/v1/resumes"].map((source) => ({ source, destination: `${process.env.JOBPILOT_API_URL.replace(/\/+$/, "")}${source}` }))
-      : [],
-  }),
   turbopack: {
     root: path.resolve(__dirname, "../../"),
   },
