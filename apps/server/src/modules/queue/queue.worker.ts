@@ -12,7 +12,7 @@ class QueueWorker {
   private isRunningLoop = false;
   private workerId = `worker-${process.pid}-${Date.now().toString(36)}`;
   private timer: NodeJS.Timeout | null = null;
-  private pollingIntervalMs = 4000;
+  readonly pollingIntervalMs = 4000;
 
   get concurrency(): number {
     return getEnv().QUEUE_CONCURRENCY;
@@ -63,8 +63,10 @@ class QueueWorker {
       });
       if (result.count === 0) return null;
       return queueService.getJob(jobId);
-    } catch {
-      return queueService.getJob(jobId);
+    } catch (err) {
+      // Not claimed, so it must not run: another worker may have it.
+      logger.error({ err, jobId }, "Agent run could not be claimed");
+      return null;
     }
   }
 
@@ -86,12 +88,12 @@ class QueueWorker {
         });
         return true;
       }
-    } catch {
-      // Ignore if database schema or table is not ready
+    } catch (err) {
+      logger.error({ err }, "The application queue could not be read");
     }
 
     // 2. Check general Agent Queue (reclaim stale RUNNING locks first)
-    await queueService.reclaimStaleRunningJobs().catch(() => 0);
+    await queueService.reclaimStaleRunningJobs(undefined, [...this.activeWorkers]).catch(() => 0);
     const jobs = await queueService.getPendingJobs();
     if (jobs.length === 0) return false;
 
@@ -116,8 +118,8 @@ class QueueWorker {
       logger.error({ err, jobId: appQueueJob.id }, "Error executing ApplicationQueue job");
       try {
         await applicationQueueService.markFailed(appQueueJob.id, message, true);
-      } catch {
-        // Ignore DB update error
+      } catch (failure) {
+        logger.error({ err: failure, jobId: appQueueJob.id }, "The failure of an application could not be saved");
       }
     }
   }
@@ -222,7 +224,7 @@ class QueueWorker {
   }
 
   isRunning(): boolean {
-    return this.activeWorkers.size > 0 || this.isRunningLoop || !this.stopping;
+    return this.activeWorkers.size > 0 || this.isRunningLoop;
   }
 }
 

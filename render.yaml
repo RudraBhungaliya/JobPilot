@@ -37,6 +37,10 @@ services:
       # Render's own proxy stands in front.
       - key: TRUST_PROXY
         value: loopback,uniquelocal
+      # The same value belongs in the environment of the web app on Vercel. Without it,
+      # all customers share one limit for failed sign-ins and emails.
+      - key: WEB_PROXY_SECRET
+        sync: false
       - key: REQUIRE_SUBMISSION_APPROVAL
         value: "true"
       # Sized for 2 GB of memory.
@@ -47,8 +51,6 @@ services:
       - key: REMOTE_BROWSER_MAX
         value: "2"
       - key: GEMINI_API_KEY
-        sync: false
-      - key: JSEARCH_API_KEY
         sync: false
       - key: RESEND_API_KEY
         sync: false

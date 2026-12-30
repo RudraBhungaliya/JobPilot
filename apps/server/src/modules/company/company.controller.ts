@@ -21,9 +21,7 @@ class CompanyController {
     }
 
     async getAll(req: Request, res: Response) {
-        const companies = (await companyService.getCompanies()).filter(
-            (c) => c.userId === req.user.id,
-        );
+        const companies = await companyService.getCompanies(req.user.id);
 
         return res.status(200).json({
             success: true,

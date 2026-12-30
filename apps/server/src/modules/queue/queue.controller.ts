@@ -1,3 +1,4 @@
+import { publicMessage } from "../../core/errors/public-message.js";
 import type { Request, Response } from "express";
 import applicationQueueService from "./application-queue.service.js";
 import queueService from "./queue.service.js";
@@ -45,7 +46,7 @@ class QueueController {
                 data: queueRecord,
             });
         } catch (err: any) {
-            res.status(err instanceof JobNotEligibleError ? err.statusCode : 500).json({ success: false, message: err.message });
+            res.status(err instanceof JobNotEligibleError ? err.statusCode : 500).json({ success: false, message: publicMessage(err, "Something went wrong. Please try again.") });
         }
     }
 
@@ -89,7 +90,7 @@ class QueueController {
                 data: resumed,
             });
         } catch (err: any) {
-            res.status(500).json({ success: false, message: err.message });
+            res.status(500).json({ success: false, message: publicMessage(err, "Something went wrong. Please try again.") });
         }
     }
 
@@ -103,7 +104,7 @@ class QueueController {
             const queue = await applicationQueueService.getUserQueue(userId);
             res.status(200).json({ success: true, count: queue.length, data: queue });
         } catch (err: any) {
-            res.status(500).json({ success: false, message: err.message });
+            res.status(500).json({ success: false, message: publicMessage(err, "Something went wrong. Please try again.") });
         }
     }
 
@@ -169,7 +170,7 @@ class QueueController {
                 data: result,
             });
         } catch (err: any) {
-            res.status(500).json({ success: false, message: err.message || "Failed to load rate limits" });
+            res.status(500).json({ success: false, message: publicMessage(err, "Failed to load rate limits") });
         }
     }
 
@@ -234,7 +235,7 @@ class QueueController {
                 data: results,
             });
         } catch (err: any) {
-            res.status(500).json({ success: false, message: err.message || "Unable to queue saved jobs." });
+            res.status(500).json({ success: false, message: publicMessage(err, "Unable to queue saved jobs.") });
         }
     }
 
@@ -245,7 +246,7 @@ class QueueController {
                 activeWorkers: queueWorker.activeCount,
                 concurrency: queueWorker.concurrency,
                 isWorkerActive: queueWorker.isRunning(),
-                pollingIntervalMs: 2000,
+                pollingIntervalMs: queueWorker.pollingIntervalMs,
                 status: queueWorker.activeCount > 0 ? "PROCESSING" : (queueWorker.isRunning() ? "POLLING_ACTIVE" : "STOPPED"),
                 lastHeartbeat: new Date().toISOString(),
             },

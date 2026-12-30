@@ -92,7 +92,7 @@ export async function persistAndDeduplicateAgentJobs(
                         userId,
                         companyId: company.id,
                         title: job.title.trim(),
-                        location: job.location?.trim() || "Remote",
+                        location: job.location?.trim() || "Location not stated",
                         url: job.url,
                         description: job.description || null,
                         atsProvider: job.source || undefined,

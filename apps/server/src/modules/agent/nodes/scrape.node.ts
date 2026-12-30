@@ -118,7 +118,7 @@ export class ScrapeNode {
                     company: rawJob.company.trim(),
                     url: rawJob.url,
                     description: rawJob.description || "",
-                    location: rawJob.location || (remoteOnly ? "Remote" : "Global"),
+                    location: rawJob.location || "Location not stated",
                     source: "web_scraper",
                     platform: "web",
                 });

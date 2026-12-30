@@ -51,7 +51,8 @@ export interface CompleteApplicationOptions {
         buffer?: Uint8Array;
         contentType?: string;
     };
-    coverLetter?: string;
+    /** Written only when the form has a place for it. */
+    coverLetter?: () => Promise<string | null>;
     maxSteps?: number;
     /** Answers restored from a checkpoint. */
     savedAnswers?: Record<string, string>;
@@ -185,7 +186,7 @@ class FormTool {
     }
 
     /** Attaches the resume and cover letter. Returns required uploads that nothing is available for. */
-    private async attachFiles(page: FormPage, fields: FormField[], options: CompleteApplicationOptions): Promise<MissingField[]> {
+    private async attachFiles(page: FormPage, fields: FormField[], options: CompleteApplicationOptions, answers: Record<string, string>): Promise<MissingField[]> {
         const missing: MissingField[] = [];
         const files = fields.filter((field) => field.type === "file" && !field.value);
         const describe = (field: FormField) => `${field.label} ${field.name}`;
@@ -194,13 +195,17 @@ class FormTool {
 
         for (const field of files) {
             let payload: { name: string; mimeType: string; buffer: Buffer } | string | null = null;
+            let letter: string | null = null;
             if (field === resumeField) payload = await this.loadResume(options);
             else if (/cover/i.test(describe(field)) && options.coverLetter && (!field.accept || /txt|text\/plain/i.test(field.accept))) {
-                payload = { name: "cover-letter.txt", mimeType: "text/plain", buffer: Buffer.from(options.coverLetter, "utf8") };
+                letter = await options.coverLetter();
+                if (letter) payload = { name: "cover-letter.txt", mimeType: "text/plain", buffer: Buffer.from(letter, "utf8") };
             }
             if (payload) {
                 try {
                     await page.locator(field.selector).first().setInputFiles(payload, { timeout: 15_000 });
+                    // The candidate reads it, together with the answers, before anything is sent.
+                    if (letter) answers[field.label || "Cover letter"] = letter;
                     // Sites often read the resume and prefill the form.
                     await pause(1_500);
                     continue;
@@ -298,7 +303,7 @@ class FormTool {
             }
 
             // Answers can reveal further questions, so scan again until nothing new appears.
-            const missingFiles = await this.attachFiles(root, fields, options);
+            const missingFiles = await this.attachFiles(root, fields, options, answers);
             const done = new Set<string>();
             let missing: MissingField[] = [];
             for (let round = 0; round < FILL_ROUNDS; round++) {

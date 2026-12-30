@@ -1,7 +1,8 @@
+import { publicMessage } from "../../core/errors/public-message.js";
 import type { Request, Response } from "express";
 import loopService from "./loop.service.js";
+import { createLoopSchema, updateLoopSchema } from "./loop.validators.js";
 import loopExecutionEngine from "./loop-execution.engine.js";
-import { prisma } from "@jobpilot/database";
 
 export class LoopController {
   private getUserId(req: Request): string {
@@ -12,7 +13,7 @@ export class LoopController {
   create = async (req: Request, res: Response) => {
     try {
       const userId = await this.getUserId(req);
-      const loop = await loopService.createLoop(userId, req.body);
+      const loop = await loopService.createLoop(userId, createLoopSchema.parse(req.body));
       return res.status(201).json({
         success: true,
         data: loop,
@@ -21,7 +22,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to create job search loop.",
+        message: publicMessage(err, "Failed to create job search loop."),
       });
     }
   };
@@ -37,7 +38,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(500).json({
         success: false,
-        message: err.message || "Failed to fetch job search loops.",
+        message: publicMessage(err, "Failed to fetch job search loops."),
       });
     }
   };
@@ -54,7 +55,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(404).json({
         success: false,
-        message: err.message || "Loop not found.",
+        message: publicMessage(err, "Loop not found."),
       });
     }
   };
@@ -63,7 +64,7 @@ export class LoopController {
     try {
       const userId = await this.getUserId(req);
       const loopId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      const loop = await loopService.updateLoop(userId, loopId, req.body);
+      const loop = await loopService.updateLoop(userId, loopId, updateLoopSchema.parse(req.body));
       return res.json({
         success: true,
         data: loop,
@@ -72,7 +73,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to update loop.",
+        message: publicMessage(err, "Failed to update loop."),
       });
     }
   };
@@ -86,7 +87,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to delete loop.",
+        message: publicMessage(err, "Failed to delete loop."),
       });
     }
   };
@@ -104,7 +105,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to pause loop.",
+        message: publicMessage(err, "Failed to pause loop."),
       });
     }
   };
@@ -122,7 +123,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to resume loop.",
+        message: publicMessage(err, "Failed to resume loop."),
       });
     }
   };
@@ -137,7 +138,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to execute loop run.",
+        message: publicMessage(err, "Failed to execute loop run."),
       });
     }
   };
@@ -153,7 +154,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(500).json({
         success: false,
-        message: err.message || "Failed to process due loops.",
+        message: publicMessage(err, "Failed to process due loops."),
       });
     }
   };
@@ -168,7 +169,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(500).json({
         success: false,
-        message: err.message || "Failed to get engine status.",
+        message: publicMessage(err, "Failed to get engine status."),
       });
     }
   };
@@ -188,7 +189,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to match loop jobs.",
+        message: publicMessage(err, "Failed to match loop jobs."),
       });
     }
   };
@@ -206,7 +207,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to fetch loop matches.",
+        message: publicMessage(err, "Failed to fetch loop matches."),
       });
     }
   };
@@ -225,7 +226,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to sync loop pipeline.",
+        message: publicMessage(err, "Failed to sync loop pipeline."),
       });
     }
   };
@@ -242,7 +243,7 @@ export class LoopController {
     } catch (err: any) {
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to get loop pipeline stats.",
+        message: publicMessage(err, "Failed to get loop pipeline stats."),
       });
     }
   };

@@ -83,7 +83,7 @@ test("Filling real forms in Chromium", async (t) => {
     const complete = async (path: string, extra: Partial<CompleteApplicationOptions> = {}) => {
         await page.goto(`${forms.url}${path}`);
         return formTool.completeApplication(page, {
-            userId, resumeId, applicationId, coverLetter: "Dear team", submitWaitMs: 4_000,
+            userId, resumeId, applicationId, coverLetter: async () => "Dear team", submitWaitMs: 4_000,
             resume: { originalName: "asha.pdf", buffer: Buffer.from("%PDF-1.4") }, ...extra,
         });
     };

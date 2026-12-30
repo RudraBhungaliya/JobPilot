@@ -131,7 +131,7 @@ class ParserService {
 
             const title = await extract(selectors.title);
             let company = await extract(selectors.company);
-            const location = (await extract(selectors.location)) || "Remote";
+            const location = (await extract(selectors.location)) || "Location not stated";
             const description = await extract(selectors.description) || "";
 
             if (company.includes("|") || company.includes("-")) {

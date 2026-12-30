@@ -18,11 +18,10 @@ class AIService {
     }
 
     async tailorResume(
+        userId: string,
         dto: TailorResumeDTO,
     ) {
-        return resumeTailorService.tailor(
-            dto,
-        );
+        return resumeTailorService.tailor({ ...dto, userId });
     }
 
     async generateCoverLetter(
