@@ -4,6 +4,7 @@ import { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.servic
 import liveAtsService from "../sources/live-ats.service.js";
 import type { SourceJob } from "../sources/source.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
+import { AppError } from "../../core/errors/AppError.js";
 import logger from "../../core/logger/logger.js";
 import eventEmitter from "../../core/events/event.emitter.js";
 import notificationService from "../notification/notification.service.js";
@@ -89,7 +90,7 @@ export class LoopExecutionEngine {
     });
 
     if (!loop) {
-      throw new Error(`Job search loop "${loopId}" not found.`);
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     try {

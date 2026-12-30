@@ -2,6 +2,7 @@ import { prisma } from "@jobpilot/database";
 import evaluationService from "../agent/evaluation/evaluation.service.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import resumeService from "../resume/resume.service.js";
+import { AppError } from "../../core/errors/AppError.js";
 import logger from "../../core/logger/logger.js";
 import type { UnsuitableReason } from "./job-suitability.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
@@ -121,7 +122,7 @@ export class JobMatchingService {
     });
 
     if (!loop) {
-      throw new Error(`Job search loop "${loopId}" not found for user "${userId}".`);
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     // 1. Gather real candidate context

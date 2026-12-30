@@ -8,6 +8,7 @@ import jobMatchingService from "../matching/job-matching.service.js";
 import { findUploadedResume, isUploadedResume } from "../resume/uploaded-resume.js";
 import eventEmitter from "../../core/events/event.emitter.js";
 import type { ApplicationStatus } from "@jobpilot/database";
+import { AppError } from "../../core/errors/AppError.js";
 import logger from "../../core/logger/logger.js";
 import type { JobScorecard, LoopCriteriaInput } from "../agent/evaluation/evaluation.types.js";
 
@@ -297,7 +298,7 @@ export class PipelineSyncService {
     });
 
     if (!loop) {
-      throw new Error(`Job search loop "${loopId}" not found for user "${userId}".`);
+      throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
     }
 
     // 1. Calculate remaining daily application quota
@@ -523,7 +524,7 @@ export class PipelineSyncService {
         where: { id: loopId, userId },
         select: { dailyApplicationLimit: true, autoApplyEnabled: true },
       });
-      if (!loop) throw new Error("Loop not found");
+      if (!loop) throw new AppError("Job search loop not found.", 404, "NOT_FOUND");
       if (loop.autoApplyEnabled) dailyLimit = loop.dailyApplicationLimit;
     } else if (prisma.jobSearchLoop?.findMany) {
       const activeLoops = await prisma.jobSearchLoop.findMany({
