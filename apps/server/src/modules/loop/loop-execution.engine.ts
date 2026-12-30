@@ -1,6 +1,6 @@
 import { prisma } from "@jobpilot/database";
 import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, roleFitScore, vacancyKey, type CandidateFit } from "../matching/job-suitability.js";
-import { AUTO_APPLY_SOURCES, REMOTE_FEED_SOURCES } from "../sources/live-ats.service.js";
+import { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import liveAtsService from "../sources/live-ats.service.js";
 import type { SourceJob } from "../sources/source.types.js";
 import jobMatchingService from "../matching/job-matching.service.js";
@@ -36,6 +36,8 @@ export interface RunLoopResponse {
 }
 
 const MAX_SIMILAR_JOBS = 20;
+/** A failed search is usually a job board or network problem, so it is tried again soon. */
+const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000;
 
 export class LoopExecutionEngine {
   private timer: NodeJS.Timeout | null = null;
@@ -133,8 +135,7 @@ export class LoopExecutionEngine {
 
       const allowed = (j: SourceJob) => {
         const comp = (j.company || "").toLowerCase().trim();
-        // Feeds republish adverts that cannot be verified with the employer.
-        if (REMOTE_FEED_SOURCES.includes(j.source)) return false;
+        if (!EMPLOYER_SOURCES.includes(j.source)) return false;
         if (excluded.some((ex) => comp.includes(ex))) {
           return false;
         }
@@ -402,6 +403,7 @@ export class LoopExecutionEngine {
           data: {
             status: "ERROR",
             lastRunAt: new Date(),
+            nextRunAt: new Date(Date.now() + RETRY_AFTER_ERROR_MS),
           },
         });
       } catch (dbErr) {
@@ -439,10 +441,11 @@ export class LoopExecutionEngine {
     const found: SourceJob[] = [];
     for (const location of locations.length > 0 ? locations : [undefined]) {
       const jobs = await liveAtsService.searchSources(
-        AUTO_APPLY_SOURCES,
+        // Few internships are open at a time, so those on employers' own sites are offered as well.
+        fit.internshipsOnly ? EMPLOYER_SOURCES : AUTO_APPLY_SOURCES,
         { keyword: "", location, remote, indiaOnly: !location },
         500,
-        (opening) => roleFitScore(fit, opening.title) >= 90 && findUnsuitable(fit, opening) === null,
+        (opening) => roleFitScore(fit, opening.title) >= (fit.internshipsOnly ? 60 : 90) && findUnsuitable(fit, opening) === null,
       ).catch((error) => {
         logger.warn("LoopExecutionEngine: similar jobs could not be searched", { location, error: String(error).slice(0, 200) });
         return [];
@@ -463,7 +466,7 @@ export class LoopExecutionEngine {
     try {
       dueLoops = await prisma.jobSearchLoop.findMany({
         where: {
-          status: "ACTIVE",
+          status: { in: ["ACTIVE", "ERROR"] },
           OR: [
             { nextRunAt: null },
             { nextRunAt: { lte: now } },
@@ -492,7 +495,9 @@ export class LoopExecutionEngine {
 
     for (const loop of dueLoops) {
       try {
-        const res = await this.executeLoop(loop.id, loop.userId);
+        // The jobs of a scheduled search reach the pipeline as well. Whether they are queued or
+        // only saved is the loop's own setting, and nothing is sent without approval.
+        const res = await this.executeLoop(loop.id, loop.userId, { syncPipeline: true });
         results.push({
           loopId: loop.id,
           loopName: loop.name,

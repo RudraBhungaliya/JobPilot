@@ -83,7 +83,7 @@ const pool = new pg.Pool({
 });
 pool.on("error", (err) => {
     // Prevent unhandled errors from background pool reconnect attempts
-    if (process.env.NODE_ENV === "development") {
+    if (process.env.NODE_ENV !== "test") {
         console.warn("[PostgreSQL Pool] Warning on idle client:", err?.message || err);
     }
 });

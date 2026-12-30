@@ -1,6 +1,23 @@
 import type { CandidateAnswer, CandidateContext } from "./candidate.types.js";
 
 class CandidateMapper {
+  /**
+   * Legal questions are long and mention other things, such as "are you subject
+   * to a non-compete" or "authorized to work in the country of this job". They
+   * must not be answered with a field of study or a home country.
+   */
+  private resolveLegalQuestion(key: string, context: CandidateContext): CandidateAnswer | null {
+    const unknown = { value: "", source: "UNKNOWN", confidence: "LOW" } as const;
+    const yesNo = (answer: boolean | null | undefined): CandidateAnswer =>
+      answer == null ? unknown : { value: answer ? "Yes" : "No", source: "PROFILE", confidence: "HIGH" };
+
+    if (/non.?compete|non.?solicit|restrictive.?covenant/.test(key)) return yesNo(context.nonCompeteAgreement);
+    // The profile does not say for which countries this holds, so the candidate has to look at the job.
+    const dependsOnJob = /country.{0,40}\b(job|role|position|applying|located)\b|(stated|this|job).?location|location.{0,20}\b(role|job|position)\b/.test(key);
+    if (dependsOnJob && /sponsor|\bvisa\b|authori[sz]|legally|right.?to.?work|eligible.?to.?work/.test(key)) return unknown;
+    return null;
+  }
+
   resolve(
     fieldName: string,
     label: string,
@@ -19,6 +36,9 @@ class CandidateMapper {
     if (/last.?name|surname|family.?name/.test(key) && context.lastName) {
       return { value: context.lastName, source: "PROFILE", confidence: "HIGH" };
     }
+
+    const legal = this.resolveLegalQuestion(key, context);
+    if (legal) return legal;
 
     if (/full.?name|complete.?name|applicant.?name|candidate.?name|\bname\b.*(applicant|candidate|employee|person)|(applicant|candidate|employee|person).*\bname\b/.test(key)
         && (context.firstName || context.lastName)) {
@@ -84,7 +104,10 @@ class CandidateMapper {
       return { value: context.zipCode, source: "PROFILE", confidence: "HIGH" };
     }
 
-    if (/current.?employer|current.?company|\borganization\b|\bemployer\b|company.?name|present.?company|working.?at|where.?do.?you.?work/.test(key) && context.currentCompany) {
+    if (/current.?employer|current.?company|\borganization\b|\bemployer\b|company.?name|present.?company|working.?at|where.?do.?you.?work/.test(key)
+      // These mention an employer without asking for the current one.
+      && !/how.?did|hear.?about|learn|divers|inclusi|equal.?opportunit|previous|former|\bpast\b|\bever\b|agreement|refer|why/.test(key)
+      && context.currentCompany) {
       return { value: context.currentCompany, source: "PROFILE", confidence: "HIGH" };
     }
 

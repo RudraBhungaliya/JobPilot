@@ -1,6 +1,9 @@
 import { prisma } from "@jobpilot/database";
+import { readScreenshot } from "./submission-proof.js";
 import logger from "../../core/logger/logger.js";
+import { remoteInputSchema } from "../browser/remote-browser.js";
 import applyService, { LiveBrowserUnavailableError } from "../browser/apply.service.js";
+import { browserFrom } from "../browser/everyday-browser.js";
 import checkpoints from "./application-checkpoint.service.js";
 import type { Request, Response } from "express";
 
@@ -62,22 +65,7 @@ class ApplicationController {
             });
         }
 
-        const token = (req.query?.token as string) || (req.headers["x-checkpoint-token"] as string);
-        let authorized = req.user?.id && application.userId === req.user.id;
-
-        if (!authorized && token) {
-            try {
-                const { verifyCheckpointToken } = await import("../auth/auth.tokens.js");
-                const verified = verifyCheckpointToken(token);
-                if (verified.applicationId === id && verified.userId === application.userId) {
-                    authorized = true;
-                }
-            } catch {
-                // Token invalid
-            }
-        }
-
-        if (!authorized) {
+        if (!(await this.mayRead(req, application))) {
             return res.status(403).json({
                 success: false,
                 message: "Unauthorized: Valid session or valid scoped checkpoint token required.",
@@ -86,12 +74,34 @@ class ApplicationController {
 
         return res.status(200).json({
             success: true,
-            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId) },
+            data: { ...application, checkpoint: await this.describeCheckpoint(application.id, application.userId, application.jobUrl) },
         });
     }
 
+    /** The owner, or someone with the link from the email about this application. */
+    private async mayRead(req: Request, application: { id: string; userId: string }): Promise<boolean> {
+        if (req.user?.id && application.userId === req.user.id) return true;
+        const token = (req.query?.token as string) || (req.headers["x-checkpoint-token"] as string);
+        if (!token) return false;
+        try {
+            const { verifyCheckpointToken } = await import("../auth/auth.tokens.js");
+            const verified = verifyCheckpointToken(token);
+            return verified.applicationId === application.id && verified.userId === application.userId;
+        } catch {
+            return false;
+        }
+    }
+
+    /** The picture of the employer's confirmation. */
+    async confirmationPicture(req: Request, res: Response) {
+        const application = await applicationService.getApplication(String(req.params.id));
+        const picture = application && await this.mayRead(req, application) ? await readScreenshot(application.id) : null;
+        if (!picture) return res.status(404).json({ success: false, message: "There is no picture of a confirmation." });
+        return res.set("Cache-Control", "private, no-store").type("jpeg").send(Buffer.from(picture));
+    }
+
     /** Where the application stopped and what the candidate can do about it. */
-    private async describeCheckpoint(applicationId: string, userId: string) {
+    private async describeCheckpoint(applicationId: string, userId: string, jobUrl?: string) {
         const { default: humanActionService } = await import("../human-action/human-action.service.js");
         const [checkpoint, [pending]] = await Promise.all([
             checkpoints.load(applicationId),
@@ -106,8 +116,10 @@ class ApplicationController {
             pausedAt: checkpoint?.pausedAt ?? null,
             answers: checkpoint?.answers ?? {},
             questions: pending?.questions ?? [],
+            signIn: checkpoint?.kind === "sign_in" && jobUrl ? await applyService.describeSignIn({ userId, applicationId, jobUrl }) : null,
             // Before the form is opened there is nothing to show in a window.
-            liveBrowserAvailable: checkpoint !== null && applyService.canOpenLiveBrowser(),
+            liveBrowserAvailable: checkpoint !== null,
+            remoteBrowser: applyService.isRemote(),
         };
     }
 
@@ -231,7 +243,9 @@ class ApplicationController {
 
             return res.status(202).json({
                 success: true,
-                message: "Application queued successfully for real-time auto-apply execution.",
+                message: result.status === "WAITING_FOR_USER"
+                    ? "This application is already waiting for your review."
+                    : "Application added to the queue.",
                 data: result,
             });
         } catch (error: any) {
@@ -308,6 +322,23 @@ class ApplicationController {
 
             const answers = req.body?.answers || req.body?.metadata || { checkpoint: "RESOLVED" };
 
+            // The candidate may have signed in in a tab of their own; the application continues there.
+            const browser = browserFrom(req.get?.("sec-ch-ua"));
+            const jobUrl = existing.jobUrl;
+            if (browser && jobUrl && (await checkpoints.load(id))?.kind === "sign_in") {
+                const target = { userId: targetUserId, applicationId: id, jobUrl };
+                try {
+                    await applyService.adoptOpenTab({ ...target, browser });
+                } catch (error) {
+                    // A session that JobPilot kept earlier does without the tab.
+                    if (!(await applyService.describeSignIn(target)).signedIn) {
+                        const unavailable = error instanceof LiveBrowserUnavailableError;
+                        if (!unavailable) logger.error("Open tab could not be used", { applicationId: id, error: String(error).slice(0, 300) });
+                        return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be used. Please try again.", canUseSeparateWindow: unavailable && error.canUseSeparateWindow });
+                    }
+                }
+            }
+
             // 1. Resolve pending human action (which also transitions -> RESUMED, syncs profile, and updates queue)
             if (pendingActions.length > 0) {
                 const latest = pendingActions[0]!;
@@ -358,14 +389,42 @@ class ApplicationController {
         if (application.status !== "WAITING_FOR_USER") return res.status(409).json({ success: false, message: "This application is not waiting for you." });
 
         const checkpoint = await checkpoints.load(id);
+        // The candidate is already signed in to Google in the browser that they use JobPilot with.
+        const browser = req.body?.separateWindow === true ? undefined : browserFrom(req.get("sec-ch-ua"));
         try {
-            await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url });
-            return res.status(200).json({ success: true, message: "The employer's page is open in a new browser window." });
+            const { adopted } = await applyService.openLiveBrowser({ userId: req.user.id, applicationId: id, jobUrl: application.job.url, url: checkpoint?.url ?? application.job.url, signIn: checkpoint?.kind === "sign_in", browser });
+            return res.status(200).json({ success: true, remote: applyService.isRemote(), message: applyService.isRemote() ? "The employer's page is open." : adopted ? "JobPilot uses the employer's page that you already have open." : browser ? `The employer's page is open in a new ${browser} tab.` : "The employer's page is open in a new browser window." });
         } catch (error) {
             const unavailable = error instanceof LiveBrowserUnavailableError;
             if (!unavailable) logger.error("Live browser could not be opened", { applicationId: id, error: String(error).slice(0, 300) });
-            return res.status(unavailable ? 409 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened." });
+            return res.status(unavailable ? 503 : 502).json({ success: false, message: unavailable ? error.message : "The employer's page could not be opened.", canUseSeparateWindow: unavailable && error.canUseSeparateWindow });
         }
+    }
+
+    /** What the employer's page looks like now. */
+    async liveBrowserFrame(req: Request, res: Response) {
+        const picture = await applyService.captureRemote(req.user.id, String(req.params.id)).catch(() => undefined);
+        // The page is loading or closing; the next request shows more.
+        if (picture === undefined) return res.status(204).end();
+        if (picture === null) return res.status(404).json({ success: false, message: "The employer's page is closed." });
+        return res.set("Cache-Control", "no-store").type("jpeg").send(picture);
+    }
+
+    async liveBrowserInput(req: Request, res: Response) {
+        const input = remoteInputSchema.parse(req.body);
+        try {
+            const focused = await applyService.performRemote(req.user.id, String(req.params.id), input);
+            if (focused === undefined) return res.status(404).json({ success: false, message: "The employer's page is closed." });
+            return res.json({ success: true, focused });
+        } catch {
+            // The message of the browser could repeat what was typed.
+            return res.status(502).json({ success: false, message: "The employer's page did not react. Please try again." });
+        }
+    }
+
+    async closeLiveBrowser(req: Request, res: Response) {
+        await applyService.closeRemote(req.user.id, String(req.params.id));
+        return res.status(204).end();
     }
 
     async delete(

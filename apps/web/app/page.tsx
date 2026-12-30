@@ -31,14 +31,25 @@ import {
   Code2,
   GraduationCap,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { JobSearchLoopsView } from "../components/job-search-loops";
-import { InterventionsHub } from "../components/interventions-hub";
-import { historyEntry } from "../lib/history-entry";
-import { EmailUpdates } from "../components/email-updates";
-import { PreApplyProfileModal } from "../components/pre-apply-profile-modal";
-import { Mascot } from "../components/mascot";
-import { TRACKER_LABELS, isInQueue, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
+import type { UploadedResume } from "../lib/domain-types";
+import { RequireSession } from "../components/require-session";
+import { ServerStatus } from "../components/server-status";
+import { formatPeriod, graduationDate, historyEntry } from "../lib/history-entry";
+import { TRACKER_LABELS, isInQueue, needsCandidate, toTrackerStatus, type TrackerStatus } from "../lib/application-status";
+
+// Only needed on some tabs, so they are loaded when they are first shown.
+const JobSearchLoopsView = dynamic(() => import("../components/job-search-loops").then((module) => module.JobSearchLoopsView));
+const InterventionsHub = dynamic(() => import("../components/interventions-hub").then((module) => module.InterventionsHub));
+const AccountSettings = dynamic(() => import("../components/account-settings").then((module) => module.AccountSettings));
+const EmailUpdates = dynamic(() => import("../components/email-updates").then((module) => module.EmailUpdates));
+const PreApplyProfileModal = dynamic(() => import("../components/pre-apply-profile-modal").then((module) => module.PreApplyProfileModal));
+const Mascot = dynamic(() => import("../components/mascot").then((module) => module.Mascot));
+
+/** Live updates bring changes at once. This only catches what they missed. */
+const REFRESH_MS = 60_000;
+const REFRESH_OFFLINE_MS = 10_000;
 
 export interface JobOpening {
   id: string;
@@ -118,6 +129,9 @@ export interface CandidateProfile {
   codeforces?: string;
 
   skills: string[];
+  projects?: Array<{ id?: string; title: string; description?: string | null; technologies?: string | null; githubUrl?: string | null; liveUrl?: string | null }>;
+  certifications?: Array<{ id?: string; name: string; issuer?: string | null; issuedAt?: string | null }>;
+  languages?: Array<{ id?: string; name: string; proficiency?: string | null }>;
 
   // Education fields
   institution?: string;
@@ -163,6 +177,8 @@ export interface ApplicationTrackerItem {
   checkpointUrl?: string;
   reason?: string;
   step?: string;
+  /** Sent according to the candidate, and not confirmed by the employer. */
+  unconfirmed?: boolean;
   questions?: Array<{ selector: string; label: string; type?: string; hint?: string; required?: boolean }>;
 }
 
@@ -188,6 +204,68 @@ const EMPTY_PROFILE: CandidateProfile = {
   experiences: [],
 };
 
+/** Shows exactly what is stored. A field that is empty in the database is empty here. */
+function toCandidateProfile(d: any): CandidateProfile {
+  const education = d.educations?.[0];
+  const experience = d.experiences?.[0];
+  const lakhs = (amount: unknown) => (typeof amount === "number" ? amount / 100000 : null);
+  return {
+    firstName: d.firstName ?? "",
+    middleName: d.middleName ?? "",
+    lastName: d.lastName ?? "",
+    preferredName: d.preferredName ?? "",
+    pronouns: d.pronouns ?? "",
+    email: d.email ?? "",
+    phone: d.phone ?? "",
+    dateOfBirth: d.dateOfBirth ? String(d.dateOfBirth).slice(0, 10) : "",
+    gender: d.gender ?? "",
+    nationality: d.nationality ?? "",
+    address: d.address ?? "",
+    city: d.city ?? "",
+    state: d.state ?? "",
+    country: d.country ?? "",
+    zipCode: d.zipCode ?? "",
+    summary: d.summary ?? "",
+    // The form saves these two into the latest job, so they are read from it as well.
+    currentTitle: experience?.title ?? d.currentTitle ?? "",
+    currentCompany: experience?.company ?? d.currentCompany ?? "",
+    yearsOfExperience: d.yearsOfExperience ?? null,
+    expectedSalaryLPA: lakhs(d.expectedSalary),
+    currentSalaryLPA: lakhs(d.currentSalary),
+    noticePeriodDays: d.noticePeriodDays ?? d.noticePeriod ?? null,
+    availableStartDate: d.availableStartDate ?? "",
+    workMode: d.workMode ?? null,
+    willingToRelocate: d.willingToRelocate ?? null,
+    willingToTravel: d.willingToTravel ?? null,
+    workAuthorization: d.workAuthorization ?? "",
+    sponsorshipRequired: d.sponsorshipRequired ?? null,
+    visaStatus: d.visaStatus ?? "",
+    is18OrOlder: d.is18OrOlder ?? null,
+    previousEmployee: d.previousEmployee ?? null,
+    nonCompeteAgreement: d.nonCompeteAgreement ?? null,
+    veteran: d.veteran ?? null,
+    disability: d.disability ?? null,
+    github: d.github ?? "",
+    linkedin: d.linkedin ?? "",
+    portfolio: d.portfolio ?? "",
+    website: d.website ?? "",
+    leetcode: d.leetcode ?? "",
+    codeforces: d.codeforces ?? "",
+    skills: (d.skills ?? []).map((skill: any) => (typeof skill === "string" ? skill : skill.name)).filter(Boolean),
+    institution: education?.institution ?? "",
+    highestDegree: education?.degree ?? "",
+    fieldOfStudy: education?.fieldOfStudy ?? "",
+    graduationYear: education?.endDate ? String(new Date(education.endDate).getUTCFullYear()) : "",
+    grade: education?.grade ?? "",
+    educations: d.educations ?? [],
+    experienceDescription: experience?.description ?? "",
+    experiences: d.experiences ?? [],
+    projects: d.profileProjects ?? [],
+    certifications: d.certifications ?? [],
+    languages: d.languages ?? [],
+  };
+}
+
 /** A yes/no answer that stays unanswered until the candidate chooses. */
 function DeclarationSelect({ label, value, onChange, yes = "Yes", no = "No" }: { label: string; value?: boolean | null; onChange: (value: boolean | null) => void; yes?: string; no?: string }) {
   return (
@@ -206,16 +284,26 @@ function DeclarationSelect({ label, value, onChange, yes = "Yes", no = "No" }: {
   );
 }
 
-const DIRECT_EMPLOYERS = /^(google|microsoft|amazon|apple|workday|oracle|eightfold|smartrecruiters)$/i;
-const LARGE_EMPLOYERS = /^(stripe|figma|databricks|airbnb|coinbase|cloudflare|mongodb|snowflake|openai|anthropic|datadog|reddit|dropbox|pinterest|twilio|okta|elastic|gitlab)\b/i;
+const CATEGORY_LABELS = { TIER_1_MNC: "MNC", TIER_2_UNICORN: "Semi-MNC", REMOTE: "Remote" } as const;
+const JOBS_PER_PAGE = 40;
 
 export default function Home() {
+  return (
+    <RequireSession>
+      <Cockpit />
+    </RequireSession>
+  );
+}
+
+function Cockpit() {
   const router = useRouter();
   // Navigation Tabs: dashboard | jobs | pipeline | loops | profile | reviews | interventions
   const [currentTab, setCurrentTab] = useState<"dashboard" | "jobs" | "pipeline" | "loops" | "profile" | "reviews" | "interventions">("dashboard");
 
   // Candidate & Resume State
-  const [file, setFile] = useState<{ name: string; size: string } | null>(null);
+  const [resumes, setResumes] = useState<UploadedResume[]>([]);
+  /** Changes whenever the server reports news about a search loop. */
+  const [loopNews, setLoopNews] = useState(0);
   const [isParsing, setIsParsing] = useState(false);
   const [profile, setProfile] = useState<CandidateProfile>(EMPTY_PROFILE);
   const [newSkillInput, setNewSkillInput] = useState("");
@@ -246,7 +334,11 @@ export default function Home() {
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [locationQuery, setLocationQuery] = useState("");
-  const [visibleJobs, setVisibleJobs] = useState(40);
+  /** Every match in the database; `jobs` holds only the pages loaded so far. */
+  const [jobTotal, setJobTotal] = useState(0);
+  const [jobPage, setJobPage] = useState(1);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [jobCategories, setJobCategories] = useState({ TIER_1_MNC: 0, TIER_2_UNICORN: 0, REMOTE: 0 });
   const [jobsError, setJobsError] = useState<string | null>(null);
   const latestSearch = useRef(0);
   const [showAllJobs, setShowAllJobs] = useState(false);
@@ -268,6 +360,7 @@ export default function Home() {
 
   // Human-in-the-Loop Checkpoint Modal
   const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"success" | "error">("success");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [preApplyModalOpen, setPreApplyModalOpen] = useState(false);
   const [preApplyTargetJob, setPreApplyTargetJob] = useState<JobOpening | null>(null);
@@ -303,25 +396,25 @@ export default function Home() {
     applicationId?: string | null;
     type?: string;
   }
+  const liveUpdates = useRef(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [queuedJobAlert, setQueuedJobAlert] = useState<{ title: string; company: string; id: string } | null>(null);
 
   // Toast feedback helper
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: "success" | "error" = "success") => {
     setToastMessage(msg);
+    setToastTone(tone);
     setTimeout(() => setToastMessage(null), 4500);
   };
 
   // Convert raw backend job to JobOpening
   const formatRawJob = (raw: any): JobOpening => {
     const location = raw.location || "";
-    const isRemote = /remote/i.test(raw.workMode || location);
-    const isLarge = DIRECT_EMPLOYERS.test(raw.source || "") || LARGE_EMPLOYERS.test(raw.company || "");
-    const [category, categoryLabel]: [JobOpening["category"], string] = isLarge
-      ? ["TIER_1_MNC", "MNC"]
-      : isRemote ? ["REMOTE", "Remote"] : ["TIER_2_UNICORN", "Semi-MNC"];
+    const isRemote = raw.isRemote ?? /remote/i.test(raw.workMode || location);
+    const category: keyof typeof CATEGORY_LABELS = raw.category ?? (isRemote ? "REMOTE" : "TIER_2_UNICORN");
+    const categoryLabel = CATEGORY_LABELS[category];
     const url = raw.sourceUrl || raw.url || "";
     return {
       id: raw.id || url,
@@ -372,30 +465,42 @@ export default function Home() {
     return cleaned || "Role overview and technical requirements are available on the official career board.";
   };
 
-  // Search the stored openings. Matching, synonyms and ranking happen on the server.
-  const fetchLiveJobs = async (keyword = searchQuery, location = locationQuery, showAll = showAllJobs) => {
+  // Search the stored openings. Matching, filters, ranking and paging happen on the server.
+  const fetchLiveJobs = async (keyword = searchQuery, location = locationQuery, showAll = showAllJobs, category = categoryFilter, page = 1) => {
     const request = ++latestSearch.current;
-    setLoadingJobs(true);
-    setVisibleJobs(40);
+    const setBusy = page === 1 ? setLoadingJobs : setLoadingMore;
+    setBusy(true);
     setJobsError(null);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ page: String(page), limit: String(JOBS_PER_PAGE) });
       if (keyword.trim()) params.set("keyword", keyword.trim());
       if (location.trim()) params.set("location", location.trim());
+      if (category !== "ALL") params.set("category", category);
       if (showAll) params.set("relevant", "false");
-      const res = await fetch(`/api/v1/jobs/live?${params}`);
+      const res = await fetch(`/api/v1/jobs/live?${params}`, { signal: AbortSignal.timeout(30_000) });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.message || "Job search is unavailable. Please try again.");
       // A slower, older search must not replace a newer one.
       if (request !== latestSearch.current) return;
       const found: JobOpening[] = (json.data ?? []).map(formatRawJob);
-      if (!keyword.trim()) found.sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
-      setJobs(found);
+      // An opening can move to another page while its board is refreshed.
+      setJobs((shown) => (page === 1 ? found : [...shown, ...found.filter((job) => !shown.some((item) => item.id === job.id))]));
+      setJobPage(page);
+      setJobTotal(json.total ?? found.length);
       setHiddenJobs(json.hiddenCount ?? 0);
+      if (json.categories) setJobCategories(json.categories);
+      if (typeof json.totalOpen === "number") setOpeningTotal(json.totalOpen);
     } catch (error) {
-      if (request === latestSearch.current) setJobsError(error instanceof Error ? error.message : "Job search is unavailable.");
+      if (request !== latestSearch.current) return;
+      const message = error instanceof DOMException && error.name === "TimeoutError" ? "The search took too long. Please try again." : error instanceof Error ? error.message : "Job search is unavailable.";
+      if (page === 1) setJobsError(message);
+      else showToast(message);
     } finally {
-      if (request === latestSearch.current) setLoadingJobs(false);
+      // A newer search replaces both the list and any page still loading.
+      if (request === latestSearch.current) {
+        setLoadingJobs(false);
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -430,8 +535,6 @@ export default function Home() {
         const json = await res.json();
         const items = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : []);
         const mapped: ApplicationTrackerItem[] = items.map((item: any) => {
-          const mappedStatus = toTrackerStatus(item.status);
-
           const rawQuestions = item.questions || item.humanActions?.[0]?.questions || [];
           const mappedQuestions = Array.isArray(rawQuestions)
             ? rawQuestions.map((q: any) => ({
@@ -442,6 +545,7 @@ export default function Home() {
                 required: q.required !== false,
               }))
             : [];
+          const mappedStatus = toTrackerStatus(item.status, mappedQuestions);
 
           return {
             id: item.id,
@@ -456,14 +560,17 @@ export default function Home() {
             checkpointUrl: item.canonicalUrl || item.jobUrl || item.job?.url || item.url,
             step: item.status === "WAITING_FOR_USER"
               ? (item.failureReason || "Human verification or security challenge required")
-              : item.status === "SUBMITTED"
-              ? "Verified confirmation on official employer portal"
+              : mappedStatus === "SUBMITTED"
+              ? (item.submissionProof?.source === "EMPLOYER" ? `Employer confirmed: \u201c${item.submissionProof.text}\u201d`
+                : item.submissionProof?.source === "EMPLOYER_ON_FILE" ? "The employer already had your application"
+                : "You marked it as sent. The employer has not confirmed it to JobPilot.")
               : mappedStatus === "SAVED"
               ? "Saved. Not in the queue."
               : mappedStatus === "ARCHIVED" || mappedStatus === "FAILED"
               ? (item.failureReason || "No reason was recorded")
               : `Application status: ${item.status}`,
             reason: item.failureReason,
+            unconfirmed: mappedStatus === "SUBMITTED" && !(item.submissionProof && item.submissionProof.source !== "CANDIDATE"),
             questions: mappedQuestions,
           };
         });
@@ -523,80 +630,26 @@ export default function Home() {
         const json = await res.json();
         setProfileLoaded(true);
         if (json?.data) {
-          const d = json.data;
-          const firstEdu = Array.isArray(d.educations) && d.educations.length > 0 ? d.educations[0] : null;
-          const firstExp = Array.isArray(d.experiences) && d.experiences.length > 0 ? d.experiences[0] : null;
-          setProfile((prev) => ({
-            ...prev,
-            firstName: d.firstName || prev.firstName,
-            middleName: d.middleName ?? prev.middleName,
-            lastName: d.lastName || prev.lastName,
-            preferredName: d.preferredName || prev.preferredName,
-            pronouns: d.pronouns ?? prev.pronouns,
-            email: d.email || prev.email,
-            phone: d.phone || prev.phone,
-            dateOfBirth: d.dateOfBirth
-              ? (typeof d.dateOfBirth === "string" ? d.dateOfBirth.slice(0, 10) : new Date(d.dateOfBirth).toISOString().slice(0, 10))
-              : prev.dateOfBirth,
-            gender: d.gender ?? prev.gender,
-            nationality: d.nationality ?? prev.nationality,
-            address: d.address ?? prev.address,
-            city: d.city || prev.city,
-            state: d.state || prev.state,
-            country: d.country || prev.country,
-            zipCode: d.zipCode ?? prev.zipCode,
-            summary: d.summary ?? prev.summary,
-            currentTitle: firstExp?.title || d.currentTitle || prev.currentTitle,
-            currentCompany: firstExp?.company || d.currentCompany || prev.currentCompany,
-            yearsOfExperience: typeof d.yearsOfExperience === "number" ? d.yearsOfExperience : prev.yearsOfExperience,
-            expectedSalaryLPA: typeof d.expectedSalary === "number" ? Math.round(d.expectedSalary / 100000) : prev.expectedSalaryLPA,
-            currentSalaryLPA: typeof d.currentSalary === "number" ? Math.round(d.currentSalary / 100000) : prev.currentSalaryLPA,
-            noticePeriodDays: typeof d.noticePeriodDays === "number" ? d.noticePeriodDays : (typeof d.noticePeriod === "number" ? d.noticePeriod : prev.noticePeriodDays),
-            availableStartDate: d.availableStartDate || prev.availableStartDate,
-            workMode: d.workMode || prev.workMode,
-            willingToRelocate: d.willingToRelocate ?? prev.willingToRelocate,
-            willingToTravel: d.willingToTravel ?? prev.willingToTravel,
-            workAuthorization: d.workAuthorization || prev.workAuthorization,
-            sponsorshipRequired: d.sponsorshipRequired ?? prev.sponsorshipRequired,
-            visaStatus: d.visaStatus ?? prev.visaStatus,
-            is18OrOlder: d.is18OrOlder ?? prev.is18OrOlder,
-            previousEmployee: d.previousEmployee ?? prev.previousEmployee,
-            nonCompeteAgreement: d.nonCompeteAgreement ?? prev.nonCompeteAgreement,
-            veteran: d.veteran ?? prev.veteran,
-            disability: d.disability ?? prev.disability,
-            github: d.github || prev.github,
-            linkedin: d.linkedin || prev.linkedin,
-            portfolio: d.portfolio || prev.portfolio,
-            website: d.website ?? prev.website,
-            leetcode: d.leetcode ?? prev.leetcode,
-            codeforces: d.codeforces ?? prev.codeforces,
-            skills: Array.isArray(d.skills) && d.skills.length > 0
-              ? d.skills.map((s: any) => (typeof s === "string" ? s : s.name)).filter(Boolean)
-              : prev.skills,
-            institution: firstEdu?.institution || prev.institution,
-            highestDegree: firstEdu?.degree || prev.highestDegree,
-            fieldOfStudy: firstEdu?.fieldOfStudy || prev.fieldOfStudy,
-            graduationYear: firstEdu?.endDate ? String(new Date(firstEdu.endDate).getUTCFullYear()) : prev.graduationYear,
-            grade: firstEdu?.grade || prev.grade,
-            educations: d.educations || prev.educations || [],
-            experienceDescription: firstExp?.description || prev.experienceDescription,
-            experiences: d.experiences || prev.experiences || [],
-          }));
+          setProfile(toCandidateProfile(json.data));
         }
       }
     } catch {
-      // Fallback
+      // The next refresh tries again; the form keeps what it already shows.
     }
   };
 
-  const saveCandidateProfile = async (customProfile?: CandidateProfile) => {
-    const prof = customProfile || profile;
+  const saveCandidateProfile = async () => {
+    // An empty form would replace the stored profile.
+    if (!profileLoaded) {
+      showToast("Your profile has not been loaded yet, so it was not saved.", "error");
+      return;
+    }
+    const prof = profile;
     setIsSavingProfile(true);
     try {
       // The form edits the most recent entry; the rest of the history is kept as it is.
       const [education, ...olderEducations] = prof.educations ?? [];
       const [experience, ...olderExperiences] = prof.experiences ?? [];
-      const sameYear = education?.endDate && String(new Date(education.endDate).getUTCFullYear()) === prof.graduationYear;
       const eduPayload = prof.institution && prof.highestDegree
         ? [
             {
@@ -605,7 +658,7 @@ export default function Home() {
               degree: prof.highestDegree,
               fieldOfStudy: prof.fieldOfStudy || undefined,
               grade: prof.grade || undefined,
-              endDate: sameYear ? education.endDate : /^\d{4}$/.test(prof.graduationYear ?? "") ? `${prof.graduationYear}-01-01` : undefined,
+              endDate: graduationDate(prof.graduationYear, education?.endDate),
             },
             ...olderEducations.map(historyEntry),
           ]
@@ -632,7 +685,7 @@ export default function Home() {
           preferredName: prof.preferredName || null,
           pronouns: prof.pronouns || null,
           availableStartDate: prof.availableStartDate || null,
-          email: prof.email,
+          email: prof.email || null,
           phone: prof.phone,
           dateOfBirth: prof.dateOfBirth ? new Date(prof.dateOfBirth) : null,
           gender: prof.gender || null,
@@ -673,13 +726,15 @@ export default function Home() {
         }),
       });
       if (res.ok) {
-        showToast("Profile vault saved and synchronized with database!");
+        const json = await res.json();
+        if (json?.data) setProfile(toCandidateProfile(json.data));
+        showToast("Profile saved.");
       } else {
         const errJson = await res.json().catch(() => null);
-        showToast(`Could not save profile: ${errJson?.message || "Server error"}`);
+        showToast(`Could not save profile: ${errJson?.message || "Server error"}`, "error");
       }
     } catch {
-      showToast("Network error saving profile.");
+      showToast("Network error saving profile.", "error");
     } finally {
       setIsSavingProfile(false);
     }
@@ -691,10 +746,13 @@ export default function Home() {
       if (res.ok) {
         const json = await res.json();
         const items = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : []);
-        if (items.length > 0) {
-          const latest = items[0];
-          setFile({ name: latest.title || latest.name || "Candidate_CV.pdf", size: "Saved in Database" });
-        }
+        // Applications attach the file itself, so entries without one are left out.
+        setResumes(items.filter((item: any) => item.hasFile).map((item: any, index: number) => ({
+          id: item.id,
+          name: item.originalName || item.title,
+          updatedAt: item.updatedAt || item.createdAt,
+          isDefault: index === 0,
+        })));
       }
     } catch {
       // Fallback
@@ -725,13 +783,22 @@ export default function Home() {
       }
     }
 
-    const interval = setInterval(() => {
+    let refreshedAt = Date.now();
+    const refresh = () => {
+      const wait = liveUpdates.current ? REFRESH_MS : REFRESH_OFFLINE_MS;
+      if (document.hidden || Date.now() - refreshedAt < wait) return;
+      refreshedAt = Date.now();
       fetchNotifications();
       fetchBackendApplications();
       fetchPipelineStats();
-    }, 5000);
+    };
+    const interval = setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, []);
 
   // When directed to a paused step (via email intervention link), automatically open the Checkpoint Modal
@@ -770,6 +837,11 @@ export default function Home() {
 
         eventSource.onopen = () => {
           backoffDelay = 1000;
+          liveUpdates.current = true;
+          // Events sent while the connection was down are lost, so the state is read again.
+          fetchPipelineStats();
+          fetchBackendApplications();
+          setLoopNews((count) => count + 1);
         };
 
         eventSource.onmessage = (e) => {
@@ -797,7 +869,7 @@ export default function Home() {
                   )
                 );
                 fetchPipelineStats();
-                if (mappedStatus === "SUBMITTED" || mappedStatus === "FAILED" || mappedStatus === "NEEDS_INTERVENTION") {
+                if (mappedStatus === "SUBMITTED" || mappedStatus === "FAILED" || needsCandidate(mappedStatus)) {
                   fetchBackendApplications();
                   fetchNotifications();
                 }
@@ -817,7 +889,7 @@ export default function Home() {
                     app.id === applicationId
                       ? {
                           ...app,
-                          status: "NEEDS_INTERVENTION",
+                          status: toTrackerStatus("WAITING_FOR_USER", effectiveQuestions),
                           step: effectiveReason,
                           reason: effectiveReason,
                         }
@@ -852,8 +924,11 @@ export default function Home() {
 
               case "queue.job_completed":
               case "queue.job_failed":
+              case "loop.started":
               case "loop.completed":
+              case "loop.failed":
               case "dashboard.stats_updated": {
+                setLoopNews((count) => count + 1);
                 fetchPipelineStats();
                 fetchBackendApplications();
                 fetchNotifications();
@@ -869,6 +944,7 @@ export default function Home() {
         };
 
         eventSource.onerror = () => {
+          liveUpdates.current = false;
           if (eventSource) {
             eventSource.close();
             eventSource = null;
@@ -892,159 +968,42 @@ export default function Home() {
     };
   }, []);
 
-  // Process and apply extracted candidate data from AI
-  const applyExtractedProfile = (extData: any, sourceName: string) => {
-    const rawSkills: any[] = extData.skills || [];
-    const parsedSkillNames: string[] = rawSkills
-      .map((s) => (typeof s === "string" ? s : s?.name || ""))
-      .filter(Boolean);
-
-    const parsedExperiences = Array.isArray(extData.experiences) && extData.experiences.length > 0
-      ? extData.experiences
-      : profile.experiences;
-    const parsedEducations = Array.isArray(extData.educations) && extData.educations.length > 0
-      ? extData.educations
-      : profile.educations;
-    const firstExp = Array.isArray(parsedExperiences) && parsedExperiences.length > 0 ? parsedExperiences[0] : null;
-    const firstEdu = Array.isArray(parsedEducations) && parsedEducations.length > 0 ? parsedEducations[0] : null;
-
-    const updatedProfile: CandidateProfile = {
-      ...profile,
-      firstName: extData.firstName || profile.firstName,
-      lastName: extData.lastName || profile.lastName,
-            email: extData.email || profile.email,
-      phone: extData.phone || profile.phone,
-      city: extData.city || profile.city,
-      country: extData.country || profile.country,
-      summary: extData.summary || profile.summary,
-      currentTitle: extData.currentTitle || firstExp?.title || profile.currentTitle,
-      currentCompany: extData.currentCompany || firstExp?.company || profile.currentCompany,
-      yearsOfExperience:
-        typeof extData.yearsOfExperience === "number" && extData.yearsOfExperience > 0
-          ? extData.yearsOfExperience
-          : profile.yearsOfExperience,
-      github: extData.github || profile.github,
-      linkedin: extData.linkedin || profile.linkedin,
-      portfolio: extData.portfolio || profile.portfolio,
-      leetcode: extData.leetcode || profile.leetcode,
-      skills: parsedSkillNames.length > 0 ? parsedSkillNames : profile.skills,
-      experiences: parsedExperiences,
-      educations: parsedEducations,
-      institution: firstEdu?.institution || profile.institution,
-      highestDegree: firstEdu?.degree || profile.highestDegree,
-      fieldOfStudy: firstEdu?.fieldOfStudy || profile.fieldOfStudy,
-      experienceDescription: firstExp?.description || profile.experienceDescription,
-    };
-
-    setProfile(updatedProfile);
-
-    // Persist candidate profile and skills to PostgreSQL database
-    const saved = saveCandidateProfile(updatedProfile);
-
-    // The server matches openings against the saved profile, so no keyword is needed.
-    const targetQuery = updatedProfile.currentTitle || updatedProfile.skills.slice(0, 2).join(" ");
+  /** The server has already merged the resume into the profile; this shows the stored result. */
+  const showSavedResume = async (savedProfile: any, sourceName: string) => {
+    if (savedProfile) setProfile(toCandidateProfile(savedProfile));
+    else await fetchCandidateProfile();
     setSearchQuery("");
-    void saved.then(() => fetchLiveJobs(""));
-
-    showToast(
-      `✨ Resume parsed (${sourceName})! Sourcing live openings tailored for ${updatedProfile.currentTitle || targetQuery}.`
-    );
+    void fetchLiveJobs("");
+    showToast(savedProfile
+      ? `${sourceName} was read and your profile is updated. Check it in Profile Vault.`
+      : `${sourceName} was read, but no name was found in it. Enter your name in Profile Vault.`);
   };
 
-  // Upload, persist, and parse real file (.pdf, .docx, .txt) with AI
+  // Upload a resume file (.pdf, .docx, .txt)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const uploadedFile = e.target.files?.[0];
+    const input = e.target;
+    const uploadedFile = input.files?.[0];
     if (!uploadedFile) return;
 
-    setFile({
-      name: uploadedFile.name,
-      size: `${Math.round(uploadedFile.size / 1024)} KB`,
-    });
-
     setIsParsing(true);
-    showToast(`Uploading & analyzing ${uploadedFile.name}...`);
-
+    showToast(`Reading ${uploadedFile.name}...`);
     try {
-      let extData: any = null;
-
-      // 1. Persist uploaded file & parse on backend so auto-apply has a genuine resume file
-      try {
-        const persistForm = new FormData();
-        persistForm.append("resume", uploadedFile);
-        const persistRes = await fetch("/api/v1/resumes", {
-          method: "POST",
-          body: persistForm,
-        });
-        if (persistRes.ok) {
-          const persistJson = await persistRes.json();
-          if (persistJson?.data) {
-            extData = persistJson.data.profileUpdates || persistJson.data.extracted;
-            fetchResumes();
-          }
-        }
-      } catch (err) {
-        console.warn("Resume upload endpoint error, trying preview fallback", err);
-      }
-
-      // 2. Preview fallback if direct persistence endpoint returned no parsed payload
-      if (!extData) {
-        const previewForm = new FormData();
-        previewForm.append("resume", uploadedFile);
-
-        try {
-          const previewRes = await fetch("/api/v1/resumes/preview", {
-            method: "POST",
-            body: previewForm,
-          });
-
-          if (previewRes.ok) {
-            const previewJson = await previewRes.json();
-            if (previewJson?.data) {
-              extData = previewJson.data.aiParsed || previewJson.data.parsed;
-            }
-          }
-        } catch (err) {
-          console.warn("Preview endpoint error, trying text fallback", err);
-        }
-      }
-
-      if (!extData || (!extData.firstName && (!extData.skills || extData.skills.length === 0))) {
-        if (!uploadedFile.name.toLowerCase().endsWith(".pdf") && !uploadedFile.name.toLowerCase().endsWith(".docx")) {
-          const fileText = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ""));
-            reader.onerror = reject;
-            reader.readAsText(uploadedFile);
-          }).catch(() => "");
-
-          if (fileText && fileText.trim().length > 10) {
-            const textRes = await fetch("/api/v1/resumes/parse-text", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: fileText }),
-            });
-            if (textRes.ok) {
-              const textJson = await textRes.json();
-              if (textJson?.data) extData = textJson.data;
-            }
-          }
-        }
-      }
-
-      if (extData) {
-        applyExtractedProfile(extData, uploadedFile.name);
-      } else {
-        showToast("Resume attached. Matching jobs with candidate preferences.");
-      }
-    } catch (err: any) {
-      console.error("Error parsing resume:", err);
-      showToast(`Resume attached: ${uploadedFile.name}`);
+      const form = new FormData();
+      form.append("resume", uploadedFile);
+      const res = await fetch("/api/v1/resumes", { method: "POST", body: form });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.data) throw new Error(json.message || "The resume could not be read. Please try again.");
+      await Promise.all([fetchResumes(), showSavedResume(json.data.profile, uploadedFile.name)]);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "The resume could not be uploaded.", "error");
     } finally {
+      // The same file can be chosen again.
+      input.value = "";
       setIsParsing(false);
     }
   };
 
-  // Direct paste text parsing
+  // Read pasted resume text. It fills the profile, but applications still need an uploaded file.
   const handleParsePastedText = async () => {
     if (!pasteText.trim()) {
       showToast("Please paste your resume text first.");
@@ -1052,28 +1011,19 @@ export default function Home() {
     }
 
     setIsParsing(true);
-    showToast("Parsing candidate resume text...");
-
     try {
-      const textRes = await fetch("/api/v1/resumes/parse-text", {
+      const res = await fetch("/api/v1/resumes/parse-text", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: pasteText }),
+        body: JSON.stringify({ text: pasteText, saveToProfile: true }),
       });
-
-      if (textRes.ok) {
-        const textJson = await textRes.json();
-        if (textJson?.data) {
-          setFile({ name: "Pasted_Resume.txt", size: `${Math.round(pasteText.length / 1024)} KB` });
-          applyExtractedProfile(textJson.data, "Pasted Resume");
-          setPasteModalOpen(false);
-          setPasteText("");
-          return;
-        }
-      }
-      showToast("Could not parse resume text. Please check format.");
-    } catch {
-      showToast("Error connecting to parser.");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.data) throw new Error(json.message || "The text could not be read. Please try again.");
+      await showSavedResume(json.profile, "Your resume text");
+      setPasteModalOpen(false);
+      setPasteText("");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "The text could not be read.", "error");
     } finally {
       setIsParsing(false);
     }
@@ -1115,7 +1065,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       }
     } catch (err: any) {
       setTailorModal((prev) => (prev ? { ...prev, isGenerating: false } : null));
-      showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`);
+      showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`, "error");
     }
   };
 
@@ -1187,7 +1137,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       if (res.status === 422) {
         // The job is closed, does not fit, or today's limit is reached. Nothing was created.
         setApplications((prev) => prev.filter((a) => a.id !== tempId));
-        if (data.code === "JOB_CLOSED") setJobs((prev) => prev.filter((item) => item.id !== job.id));
+        if (data.code === "JOB_CLOSED") {
+          setJobs((prev) => prev.filter((item) => item.id !== job.id));
+          setJobTotal((count) => Math.max(0, count - 1));
+        }
         showToast(`Not queued: ${data.message}`);
         return;
       }
@@ -1239,7 +1192,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           a.id === tempId ? { ...a, status: "FAILED", step: err.message || "Failed to apply" } : a
         )
       );
-      showToast(`Submission notice: ${err.message || "Error submitting application"}`);
+      showToast(`Submission notice: ${err.message || "Error submitting application"}`, "error");
     } finally {
       setIsApplying(false);
     }
@@ -1258,7 +1211,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         : `Removed ${closed} closed, ${unsuitable} unsuitable and ${stalled} stalled.`);
       await Promise.all([fetchBackendApplications(), fetchPipelineStats()]);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "The applications could not be checked. Please try again.");
+      showToast(error instanceof Error ? error.message : "The applications could not be checked. Please try again.", "error");
     } finally {
       setIsCleaning(false);
     }
@@ -1273,9 +1226,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
   const queueSize = applications.filter((app) => isInQueue(app.status)).length;
 
-  const filteredJobs = jobs.filter((job) =>
-    categoryFilter === "ALL" || (categoryFilter === "REMOTE" ? job.isRemote : job.category === categoryFilter));
-
   // Filtered applications for Pipeline tab
   const filteredApplications = applications.filter((app) => {
     if (pipelineFilter === "IN_QUEUE") return isInQueue(app.status);
@@ -1287,7 +1237,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[min(28rem,calc(100vw-2rem))] bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
-          {toastMessage.startsWith("Not queued")
+          {toastTone === "error" || toastMessage.startsWith("Not queued")
             ? <ShieldAlert className="w-4 h-4 text-[#FF9500] shrink-0" />
             : <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />}
           <span className="font-medium">{toastMessage}</span>
@@ -1299,7 +1249,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         type="file"
         ref={fileInputRef}
         onChange={handleFileUpload}
-        accept=".pdf,.docx,.txt"
+        accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
         className="hidden"
       />
 
@@ -1352,9 +1302,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <Target className={`w-4 h-4 ${currentTab === "jobs" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
                 <span>Job Openings</span>
               </div>
-              {jobs.length > 0 && (
+              {jobTotal > 0 && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB] font-medium">
-                  {jobs.length}
+                  {jobTotal.toLocaleString()}
                 </span>
               )}
             </button>
@@ -1412,9 +1362,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 <ShieldAlert className={`w-4 h-4 ${currentTab === "interventions" || currentTab === "reviews" ? "text-[#FF9500]" : "text-[#FF9500]/80"}`} />
                 <span>Interventions</span>
               </div>
-              {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 0 && (
+              {applications.filter((a) => needsCandidate(a.status)).length > 0 && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 font-bold animate-pulse">
-                  {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Action{applications.filter((a) => a.status === "NEEDS_INTERVENTION").length > 1 ? "s" : ""}
+                  {applications.filter((a) => needsCandidate(a.status)).length} Action{applications.filter((a) => needsCandidate(a.status)).length > 1 ? "s" : ""}
                 </span>
               )}
             </button>
@@ -1451,7 +1401,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               <FileText className="w-4 h-4 text-[#0071E3] shrink-0" />
               <div className="truncate">
                 <span className="font-semibold text-[#1D1D1F] block truncate text-[11px]">
-                  {file?.name || "Resume.pdf"}
+                  {resumes[0]?.name || "No resume uploaded"}
                 </span>
                 <span className="text-[10px] text-[#6E6E73] block">
                   {profile.currentTitle || "Add your current title"}
@@ -1474,6 +1424,18 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
       {/* MAIN CONTENT AREA */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
+        <ServerStatus
+          onRecovered={() => {
+            void fetchLiveJobs();
+            void fetchOpeningTotal();
+            void fetchCandidateProfile();
+            void fetchPipelineStats();
+            void fetchBackendApplications();
+            void fetchNotifications();
+            void fetchResumes();
+            setLoopNews((count) => count + 1);
+          }}
+        />
         {/* TOP HEADER */}
         <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#E5E7EB] bg-white/80 px-6 backdrop-blur-xl">
           <div className="flex items-center gap-3">
@@ -1481,7 +1443,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               <span className="text-xs text-[#6E6E73] font-medium">ATS Feed:</span>
               <div className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-mono text-[#248A3D] bg-[#34C759]/10 border border-[#34C759]/25 font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] animate-pulse" />
-                <span>{(openingTotal ?? jobs.length).toLocaleString()} open jobs</span>
+                <span>{(openingTotal ?? jobTotal).toLocaleString()} open jobs</span>
               </div>
             </div>
 
@@ -1699,7 +1661,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           {currentTab === "dashboard" && (
             <div className="space-y-6">
               {/* INTERVENTIONS REQUIRED BANNER */}
-              {applications.some((a) => a.status === "NEEDS_INTERVENTION") && (
+              {applications.some((a) => needsCandidate(a.status)) && (
                 <div className="rounded-2xl border border-[#FF9500]/30 bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-full bg-[#FF9500]/10 text-[#C97700] border border-[#FF9500]/25 flex items-center justify-center shrink-0">
@@ -1709,7 +1671,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold text-[#1D1D1F]">Action Required: Applications Paused at Checkpoints</span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse">
-                          {applications.filter((a) => a.status === "NEEDS_INTERVENTION").length} Pending
+                          {applications.filter((a) => needsCandidate(a.status)).length} Pending
                         </span>
                       </div>
                       <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
@@ -1731,7 +1693,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-2xl border border-[#E5E7EB] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-1">
                   <span className="text-[12px] text-[#6E6E73] font-medium block">Open jobs collected</span>
-                  <span className="text-3xl font-semibold text-[#1D1D1F] tracking-tight block font-mono">{(openingTotal ?? jobs.length).toLocaleString()}</span>
+                  <span className="text-3xl font-semibold text-[#1D1D1F] tracking-tight block font-mono">{(openingTotal ?? jobTotal).toLocaleString()}</span>
                 </div>
 
                 <div className="bg-white p-5 rounded-2xl border border-[#E5E7EB] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-1">
@@ -1867,9 +1829,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </div>
 
                   {(() => {
-                    const t1 = jobs.filter((job) => job.category === "TIER_1_MNC" || job.category === "MNC").length;
-                    const t2 = jobs.filter((job) => job.category === "TIER_2_UNICORN" || job.category === "SEMI_MNC").length;
-                    const t3 = jobs.filter((job) => job.category === "REMOTE").length;
+                    const { TIER_1_MNC: t1, TIER_2_UNICORN: t2, REMOTE: t3 } = jobCategories;
                     const totalTiers = t1 + t2 + t3 || 1;
 
                     const p1 = Math.round((t1 / totalTiers) * 100);
@@ -1887,7 +1847,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                             <div className="w-28 h-28 rounded-full bg-white flex flex-col items-center justify-center shadow-inner text-center border border-[#E5E7EB]">
                               <span className="text-[10px] text-[#6E6E73] font-medium uppercase font-mono">Shown</span>
                               <span className="text-xl font-bold text-[#1D1D1F] font-mono mt-0.5">
-                                {jobs.length.toLocaleString()}
+                                {(t1 + t2 + t3).toLocaleString()}
                               </span>
                             </div>
                           </div>
@@ -1935,7 +1895,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       onClick={() => setCurrentTab("jobs")}
                       className="bg-[#F5F5F7] hover:bg-[#E5E7EB] text-[#1D1D1F] border border-[#E5E7EB] text-xs font-medium px-3.5 py-1.5 rounded-full transition cursor-pointer flex items-center gap-1"
                     >
-                      <span>View All ({jobs.length})</span>
+                      <span>View All ({jobTotal.toLocaleString()})</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -2093,7 +2053,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   ].map((tab) => (
                     <button
                       key={tab.id}
-                      onClick={() => setCategoryFilter(tab.id)}
+                      aria-pressed={categoryFilter === tab.id}
+                      onClick={() => { setCategoryFilter(tab.id); fetchLiveJobs(undefined, undefined, undefined, tab.id); }}
                       className={`px-3.5 py-1.5 rounded-full font-medium transition cursor-pointer text-xs ${
                         categoryFilter === tab.id
                           ? "bg-[#0071E3] text-white shadow-none"
@@ -2106,7 +2067,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
                   <div className="ml-auto flex items-center gap-3 text-[11px] text-[#6E6E73]">
                     <span>
-                      Showing <strong className="text-[#1D1D1F]">{Math.min(visibleJobs, filteredJobs.length)}</strong> of {filteredJobs.length}
+                      Showing <strong className="text-[#1D1D1F]">{jobs.length.toLocaleString()}</strong> of {jobTotal.toLocaleString()}
                       {!showAllJobs && hiddenJobs > 0 && `, ${hiddenJobs.toLocaleString()} unsuitable hidden`}
                     </span>
                     <button onClick={toggleAllJobs} disabled={loadingJobs} className="cursor-pointer font-semibold text-[#0066CC] hover:underline disabled:opacity-50">
@@ -2129,13 +2090,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     <p className="text-sm font-semibold text-[#1D1D1F]">{jobsError}</p>
                     <button onClick={() => fetchLiveJobs()} className="text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white px-4 py-2 rounded-full transition cursor-pointer">Try again</button>
                   </div>
-                ) : filteredJobs.length === 0 ? (
+                ) : jobs.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-[#E5E7EB] p-12 text-center space-y-3 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
                     <Target className="w-8 h-8 text-[#6E6E73] mx-auto" />
                     <p className="text-sm font-semibold text-[#1D1D1F]">No openings match your current search criteria</p>
                     <p className="text-xs text-[#6E6E73] max-w-sm mx-auto">Try clearing your keyword filter or search across all verified openings.</p>
                     <button
-                      onClick={() => { setSearchQuery(""); setLocationQuery(""); setCategoryFilter("ALL"); setShowAllJobs(false); fetchLiveJobs("", "", false); }}
+                      onClick={() => { setSearchQuery(""); setLocationQuery(""); setCategoryFilter("ALL"); setShowAllJobs(false); fetchLiveJobs("", "", false, "ALL"); }}
                       className="text-xs font-semibold bg-[#0071E3] hover:bg-[#2997FF] text-white px-4 py-2 rounded-full transition cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -2143,7 +2104,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     </button>
                   </div>
                 ) : (
-                  filteredJobs.slice(0, visibleJobs).map((job) => (
+                  jobs.map((job) => (
                   <div
                     key={job.id}
                     className="bg-white rounded-2xl border border-[#E5E7EB] hover:border-[#0071E3]/40 p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.04)] transition flex flex-col md:flex-row md:items-center justify-between gap-4 group"
@@ -2249,9 +2210,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   </div>
                 ))
               )}
-                {!loadingJobs && !jobsError && filteredJobs.length > visibleJobs && (
-                  <button onClick={() => setVisibleJobs((count) => count + 40)} className="mx-auto block rounded-full border border-[#D2D2D7] bg-white px-5 py-2 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7]">
-                    Show more
+                {!loadingJobs && !jobsError && jobs.length < jobTotal && (
+                  <button onClick={() => fetchLiveJobs(undefined, undefined, undefined, undefined, jobPage + 1)} disabled={loadingMore} className="mx-auto block rounded-full border border-[#D2D2D7] bg-white px-5 py-2 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] disabled:opacity-50">
+                    {loadingMore ? "Loading..." : "Show more"}
                   </button>
                 )}
               </div>
@@ -2304,6 +2265,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     { id: "IN_QUEUE", label: `In Queue (${queueSize})` },
                     { id: "QUEUED", label: `Queued (${countOf("QUEUED")})` },
                     { id: "RUNNING", label: `Form Filling (${countOf("RUNNING")})` },
+                    { id: "NEEDS_SIGN_IN", label: `Sign In First (${countOf("NEEDS_SIGN_IN")})` },
                     { id: "NEEDS_INTERVENTION", label: `Needs Review (${countOf("NEEDS_INTERVENTION")})` },
                     { id: "SUBMITTED", label: `Submitted (${countOf("SUBMITTED")})` },
                     { id: "SAVED", label: `Saved (${countOf("SAVED")})` },
@@ -2356,9 +2318,11 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                             <span className="font-semibold text-[#1D1D1F] text-sm">{app.title}</span>
                             <span className="font-normal text-[#6E6E73]">• {app.company}</span>
                             <span className={`text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full ${
-                              app.status === "SUBMITTED"
+                              app.unconfirmed
+                                ? "bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30"
+                                : app.status === "SUBMITTED"
                                 ? "bg-[#34C759]/10 text-[#248A3D] border border-[#34C759]/25"
-                                : app.status === "NEEDS_INTERVENTION"
+                                : needsCandidate(app.status)
                                 ? "bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 animate-pulse"
                                 : app.status === "RUNNING"
                                 ? "bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20"
@@ -2366,12 +2330,12 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                                 ? "bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB]"
                                 : "bg-[#F5F5F7] text-[#1D1D1F]"
                             }`}>
-                              {TRACKER_LABELS[app.status]}
+                              {app.unconfirmed ? "Not confirmed" : TRACKER_LABELS[app.status]}
                             </span>
                           </div>
 
                           <div className="text-[11px] text-[#6E6E73] flex flex-wrap items-center gap-2">
-                            <span className={app.status === "RUNNING" ? "text-[#0071E3] font-medium" : app.status === "SUBMITTED" ? "text-[#248A3D] font-medium" : ""}>
+                            <span className={app.status === "RUNNING" ? "text-[#0071E3] font-medium" : app.unconfirmed ? "text-[#C97700] font-medium" : app.status === "SUBMITTED" ? "text-[#248A3D] font-medium" : ""}>
                               {app.step || (app.status === "QUEUED" ? "Waiting for its turn" : "Application in queue")}
                             </span>
                             <span>•</span>
@@ -2388,13 +2352,19 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                         </div>
 
                         <div className="flex items-center gap-2">
-                          {app.status === "NEEDS_INTERVENTION" && (
+                          {needsCandidate(app.status) && (
                             <button
                               onClick={() => router.push(`/checkpoint/${app.id}`)}
                               className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-4 py-2 rounded-full text-xs transition cursor-pointer flex items-center gap-1.5 shadow-none"
                             >
                               <ShieldAlert className="w-3.5 h-3.5" />
-                              <span>Verify & Resume</span>
+                              <span>{app.status === "NEEDS_SIGN_IN" ? "Sign In" : "Verify & Resume"}</span>
+                            </button>
+                          )}
+
+                          {app.status === "SUBMITTED" && !app.unconfirmed && (
+                            <button onClick={() => router.push(`/checkpoint/${app.id}`)} className="rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-semibold text-[#0071E3] transition hover:bg-[#F5F5F7] cursor-pointer">
+                              View proof
                             </button>
                           )}
 
@@ -2421,18 +2391,8 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
           {/* TAB 4: SEARCH LOOPS VIEW */}
           {currentTab === "loops" && (
             <JobSearchLoopsView
-              resumes={[
-                {
-                  id: "primary-candidate-cv",
-                  name: file ? file.name : "Candidate_CV.pdf",
-                  roleFocus: profile.currentTitle,
-                  updatedAt: "Active",
-                  fileSize: file ? file.size : "184 KB",
-                  isDefault: true,
-                  topSkills: profile.skills,
-                  atsScore: 94,
-                },
-              ]}
+              resumes={resumes}
+              news={loopNews}
               profile={{
                 fullName: `${profile.firstName} ${profile.lastName}`.trim(),
                 email: profile.email,
@@ -2884,7 +2844,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                     <span className="text-[11px] text-[#248A3D] font-mono font-medium">Autofills Greenhouse & Lever Degrees</span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-xs">
                     <div className="md:col-span-2">
                       <label className="block text-[#1D1D1F] mb-1.5 font-medium">Institution / University *</label>
                       <input
@@ -2903,6 +2863,17 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                         value={profile.highestDegree || ""}
                         onChange={(e) => setProfile({ ...profile, highestDegree: e.target.value })}
                         placeholder="e.g. B.Tech Computer Science & Engineering"
+                        className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[#1D1D1F] mb-1.5 font-medium">Field of Study</label>
+                      <input
+                        type="text"
+                        value={profile.fieldOfStudy || ""}
+                        onChange={(e) => setProfile({ ...profile, fieldOfStudy: e.target.value })}
+                        placeholder="e.g. Computer Science"
                         className="w-full bg-white border border-[#E5E7EB] rounded-lg px-3.5 py-2 text-[#1D1D1F] placeholder:text-[#6E6E73]/50 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
@@ -2930,6 +2901,56 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                     </div>
                   </div>
                 </div>
+
+                {((profile.educations?.length ?? 0) > 0 || (profile.experiences?.length ?? 0) > 0 || (profile.projects?.length ?? 0) > 0) && (
+                  <div className="space-y-3 pt-6 border-t border-[#E5E7EB]" data-testid="saved-history">
+                    <h3 className="text-xs font-semibold text-[#6E6E73] uppercase tracking-wider font-mono flex items-center gap-2">
+                      <Briefcase className="w-3.5 h-3.5 text-[#0071E3]" />
+                      <span>Saved history</span>
+                    </h3>
+                    <ul className="space-y-2 text-xs">
+                      {(profile.experiences ?? []).map((job, index) => (
+                        <li key={job.id ?? `job-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5">
+                          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+                            <span className="font-semibold text-[#1D1D1F]">{job.title} at {job.company}</span>
+                            <span className="text-[#6E6E73]">{[formatPeriod(job.startDate, job.endDate, job.currentlyWorking), job.location].filter(Boolean).join(" · ")}</span>
+                          </div>
+                          {job.description && <p className="mt-1.5 text-[#6E6E73] whitespace-pre-line line-clamp-6">{job.description}</p>}
+                        </li>
+                      ))}
+                      {(profile.educations ?? []).map((course, index) => (
+                        <li key={course.id ?? `course-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 flex flex-wrap justify-between gap-x-4 gap-y-1">
+                          <span className="font-semibold text-[#1D1D1F]">{[course.degree, course.fieldOfStudy].filter(Boolean).join(", ")} at {course.institution}</span>
+                          <span className="text-[#6E6E73]">{[formatPeriod(course.startDate, course.endDate, course.currentlyStudying), course.grade].filter(Boolean).join(" · ")}</span>
+                        </li>
+                      ))}
+                      {(profile.projects ?? []).map((project, index) => (
+                        <li key={project.id ?? `project-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5">
+                          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+                            <span className="font-semibold text-[#1D1D1F]">{project.title}</span>
+                            {(project.githubUrl || project.liveUrl) && (
+                              <a href={project.githubUrl || project.liveUrl || undefined} target="_blank" rel="noreferrer" className="text-[#0071E3] hover:underline">Open project</a>
+                            )}
+                          </div>
+                          {project.technologies && <p className="mt-1 text-[#6E6E73]">{project.technologies}</p>}
+                          {project.description && <p className="mt-1.5 text-[#6E6E73] whitespace-pre-line line-clamp-6">{project.description}</p>}
+                        </li>
+                      ))}
+                      {(profile.certifications ?? []).map((certification, index) => (
+                        <li key={certification.id ?? `certification-${index}`} className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 flex flex-wrap justify-between gap-x-4 gap-y-1">
+                          <span className="font-semibold text-[#1D1D1F]">{certification.name}</span>
+                          <span className="text-[#6E6E73]">{certification.issuer}</span>
+                        </li>
+                      ))}
+                      {(profile.languages?.length ?? 0) > 0 && (
+                        <li className="bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-3.5 text-[#6E6E73]">
+                          <span className="font-semibold text-[#1D1D1F]">Languages: </span>
+                          {profile.languages!.map(({ name, proficiency }) => (proficiency ? `${name} (${proficiency})` : name)).join(", ")}
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
 
                 {/* Section 8: Portfolios & Professional Links */}
                 <div className="space-y-3 pt-6 border-t border-[#E5E7EB]">
@@ -3059,11 +3080,12 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                 </div>
 
                 <EmailUpdates />
+                <AccountSettings />
 
                 {/* Footer Save Button */}
                 <div className="pt-6 border-t border-[#E5E7EB] flex items-center justify-between">
                   <span className="text-[11px] text-[#6E6E73]">
-                    All inputs save directly to your PostgreSQL profile and power real-time form autofill across ATS adapters.
+                    JobPilot uses these details to fill in application forms.
                   </span>
                   <button
                     onClick={() => saveCandidateProfile()}
@@ -3433,13 +3455,13 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
         ready={applicationsLoaded && profileLoaded}
         facts={{
           profileReady: Boolean(profile.currentTitle && profile.yearsOfExperience != null && profile.skills.length > 0),
-          hasResume: file !== null,
-          jobsShown: jobs.length,
+          hasResume: resumes.length > 0,
+          jobsShown: jobTotal,
           jobsHidden: showAllJobs ? 0 : hiddenJobs,
           loadingJobs,
           queued: countOf("QUEUED") + countOf("RUNNING"),
           saved: countOf("SAVED"),
-          needsReview: countOf("NEEDS_INTERVENTION"),
+          needsReview: countOf("NEEDS_INTERVENTION") + countOf("NEEDS_SIGN_IN"),
           removed: countOf("ARCHIVED"),
           queuedToday: pipelineStats?.appliedTodayCount ?? 0,
           maxDailyQueue: pipelineStats?.maxDailyQueue ?? 10,
@@ -3456,32 +3478,8 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
         profile={profile}
         targetJob={preApplyTargetJob}
         onConfirmApply={async (updatedData) => {
-          setProfile((prev) => ({
-            ...prev,
-            ...updatedData,
-            institution: updatedData.institution,
-            highestDegree: updatedData.highestDegree,
-            fieldOfStudy: updatedData.fieldOfStudy,
-            currentCompany: updatedData.currentCompany,
-            currentTitle: updatedData.currentTitle,
-            experienceDescription: updatedData.experienceDescription,
-            educations: [
-              {
-                institution: updatedData.institution,
-                degree: updatedData.highestDegree,
-                fieldOfStudy: updatedData.fieldOfStudy,
-                currentlyStudying: true,
-              },
-            ],
-            experiences: [
-              {
-                company: updatedData.currentCompany,
-                title: updatedData.currentTitle,
-                description: updatedData.experienceDescription,
-                currentlyWorking: true,
-              },
-            ],
-          }));
+          // The modal has saved the profile; show the stored version with its full history.
+          await fetchCandidateProfile();
 
           if (preApplyTargetJob) {
             await executeApply(preApplyTargetJob, updatedData);

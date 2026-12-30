@@ -30,6 +30,7 @@ export interface JobSearchLoop {
   autoApplyEnabled: boolean;
   dailyApplicationLimit: number;
   dailyDiscoveryLimit: number;
+  minimumMatchScore?: number;
   priorityStrategy: string;
   appliedCount: number;
   discoveredCount: number;
@@ -50,7 +51,7 @@ export interface QuestionAnswer {
   id: string;
   label: string;
   field: string;
-  type: "text" | "textarea" | "select" | "boolean";
+  type: "text" | "textarea" | "select" | "boolean" | "sign_in";
   aiProposedValue: string;
   userEditedValue?: string;
   confidence: number;
@@ -146,6 +147,14 @@ export interface ResumeCertificationEntry {
   issuer: string;
   date: string;
   credentialId?: string;
+}
+
+/** A resume whose file is on the server. */
+export interface UploadedResume {
+  id: string;
+  name: string;
+  updatedAt: string;
+  isDefault: boolean;
 }
 
 export interface ResumeVersion {

@@ -1,3 +1,4 @@
+import type { SubmissionProofSource } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
 export type { ApplicationStatus };
 
@@ -19,7 +20,7 @@ export interface QuestionAnswerDTO {
     id: string;
     label: string;
     field: string;
-    type: "text" | "textarea" | "select" | "boolean";
+    type: "text" | "textarea" | "select" | "boolean" | "sign_in";
     aiProposedValue?: string;
     userEditedValue?: string;
     confidence?: number;
@@ -86,6 +87,8 @@ export interface BackendApplicationDTO {
     appliedAt?: string;
     lastUpdated: string;
     confirmationCode?: string;
+    /** Who says that it was sent, and in which words. */
+    submissionProof?: { source: SubmissionProofSource; text: string; url: string | null; createdAt: Date };
     rejectionReason?: string;
     interviewRound?: string;
     scorecard?: GreenhouseScorecardDTO;

@@ -262,6 +262,7 @@ test("HITL & Verification Completion Flow Suite", async (t) => {
             userId: "u-cand-1",
             jobId: "j-1",
             status: "SUBMITTED",
+            proof: { source: "EMPLOYER" as const, text: "Thank you for applying!" },
             job: { id: "j-1", url: "https://boards.greenhouse.io/acme/jobs/1", title: "Dev", company: { name: "Acme" } },
             resume: { id: "res-1" },
         });
@@ -314,7 +315,7 @@ test("HITL & Verification Completion Flow Suite", async (t) => {
             userId: "u-cand-1",
             jobId: "job-gate-1",
             resumeId: "res-gate-1",
-            status: "READY_TO_SUBMIT",
+            status: "RESUMED",
             user: candidateUser,
             job: {
                 id: "job-gate-1",
@@ -337,6 +338,17 @@ test("HITL & Verification Completion Flow Suite", async (t) => {
             return { id, status: "WAITING_FOR_USER" } as any;
         };
 
+        const origTransition = ApplicationStateMachine.transition;
+        const origWaitForSlot = atsRateLimiter.waitForSlot;
+        ApplicationStateMachine.transition = async () => ({}) as any;
+        atsRateLimiter.waitForSlot = async () => {};
+        const { applyService } = await import("../modules/browser/apply.service.js");
+        const origApply = applyService.applyWithAdapter;
+        applyService.applyWithAdapter = async (context) => {
+            assert.equal(context.isApproved?.({}), false, "The form may not be sent without an approval");
+            return { success: false, status: "WAITING_FOR_USER", stop: "approval", verificationType: "SUBMISSION_APPROVAL", failureReason: "Check your answers." };
+        };
+
         try {
             const queueJob = {
                 id: "qjob-approval-1",
@@ -351,6 +363,9 @@ test("HITL & Verification Completion Flow Suite", async (t) => {
             assert.equal(createdAction.questions[0].selector, "submission_approval");
             assert.equal(queueMarkedWaiting.meta.verificationType, "SUBMISSION_APPROVAL");
         } finally {
+            ApplicationStateMachine.transition = origTransition;
+            atsRateLimiter.waitForSlot = origWaitForSlot;
+            applyService.applyWithAdapter = origApply;
             process.env.REQUIRE_SUBMISSION_APPROVAL = prevEnv;
             (prisma as any).application.findUnique = origFindUnique;
             (prisma as any).application.findFirst = origFindFirst;

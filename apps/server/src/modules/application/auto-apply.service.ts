@@ -1,21 +1,25 @@
 import { prisma } from "@jobpilot/database";
+import { UNCONFIRMED } from "../agent/tools/form.tool.js";
+import { describeProof, isProof, type SubmissionProof } from "./submission-proof.js";
 import type { ApplicationStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
-import jobGate, { JobNotEligibleError } from "../matching/job-gate.service.js";
+import jobGate, { CLOSED_STATUSES, JobNotEligibleError } from "../matching/job-gate.service.js";
 import jobLiveness from "../sources/job-liveness.service.js";
 import atsRateLimiter from "../queue/ats-rate-limiter.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
 import humanActionService from "../human-action/human-action.service.js";
 import applyAdapterRegistry from "./adapters/apply-adapter.registry.js";
+import { findUploadedResume } from "../resume/uploaded-resume.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import type { StopKind } from "../agent/tools/form.tool.js";
 import type { ATSExecutionResult } from "../ats/adapters/base.adapter.js";
 import logger from "../../core/logger/logger.js";
 import checkpoints from "./application-checkpoint.service.js";
-import { questionsFor } from "./application-questions.js";
+import type { HumanActionQuestion } from "../human-action/human-action.types.js";
+import { fingerprintOf, questionsFor } from "./application-questions.js";
 
 export interface AutoApplyRequestInput {
     jobId?: string;
@@ -39,14 +43,21 @@ export interface AutoApplyRequestInput {
     };
 }
 
+/** Employers on these systems accept applications only from a signed-in account. */
+const NEEDS_ACCOUNT = new Set(["workday"]);
+/** These employers run their own site and ask for an account as well. Others are noticed when they ask. */
+const NEEDS_ACCOUNT_URL = /^https?:\/\/((careers\.google\.com|www\.google\.com\/about\/careers|jobs\.apple\.com)(\/|$)|([\w-]+\.)*(amazon\.jobs|careers\.microsoft\.com)(\/|$))/i;
+
+export const needsAccount = (provider: string, url: string): boolean => NEEDS_ACCOUNT.has(provider) || NEEDS_ACCOUNT_URL.test(url);
+
 /**
- * Whether the candidate explicitly approved sending this application. A request
+ * Whether the candidate explicitly approved sending these answers. A request
  * that was dismissed or resolved without an answer is not an approval.
  */
-export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>): boolean {
+export function isSubmissionApproved(actions: Array<{ resolvedAt: Date | null; questions: unknown; answers: unknown }>, fingerprint: string): boolean {
     return actions.some((action) => {
         if (!action.resolvedAt || !Array.isArray(action.questions)) return false;
-        const asked = action.questions.some((question) => question?.type === "approval" || /^submission[_-]approval$/.test(question?.selector ?? ""));
+        const asked = action.questions.some((question) => question?.type === "approval" && question.fingerprint === fingerprint);
         const answers = (action.answers ?? {}) as Record<string, unknown>;
         const answer = answers.submission_approval ?? answers["submission-approval"] ?? answers.pre_submission_approval;
         return asked && /^(true|yes|approved?)$/i.test(String(answer ?? "").trim());
@@ -109,43 +120,11 @@ export class AutoApplyService {
         }
 
         // 3. Load or initialize real resume
-        let resumeId = input.resumeId;
-        let resume = null;
-
-        if (resumeId) {
-            resume = await prisma.resume.findFirst({ where: { id: resumeId, userId } });
-        }
-
-        if (!resume) {
-            resume = await prisma.resume.findFirst({
-                where: { userId },
-                orderBy: { updatedAt: "desc" },
-            });
-        }
-
+        const resume = await findUploadedResume(userId, input.resumeId);
         if (!resume) {
             throw new Error("Please upload a resume before queueing an application.");
         }
-
-        if (!resume.extractedText) {
-            const profileSkills = Array.isArray(profile.skills)
-                ? profile.skills.map((s: any) => typeof s === "string" ? s : s.name).join(", ")
-                : "";
-            const autoText = [
-                `${profile.firstName} ${profile.lastName}`,
-                profile.currentTitle || "",
-                `Email: ${profile.email || user.email}`,
-                `Phone: ${profile.phone}`,
-                profileSkills ? `Skills: ${profileSkills}` : "",
-            ].filter(Boolean).join("\n");
-
-            resume = await prisma.resume.update({
-                where: { id: resume.id },
-                data: { extractedText: autoText, status: "READY" },
-            });
-        }
-
-        resumeId = resume.id;
+        const resumeId = resume.id;
 
         // 4. Load or Upsert Real Job in PostgreSQL
         let job = null;
@@ -279,6 +258,8 @@ export class AutoApplyService {
             priority: input.priority ?? 0,
         });
 
+        if (!queueRecord) throw new Error("The application could not be added to the queue. Please try again.");
+
         // 10. Create Audit Log & trigger immediate worker dispatch
         await auditService.create(userId, {
             action: "APPLICATION_CREATED",
@@ -298,8 +279,8 @@ export class AutoApplyService {
 
         return {
             applicationId: currentApp.id,
-            queueId: queueRecord?.id || currentApp.id,
-            status: "QUEUED",
+            queueId: queueRecord.id,
+            status: queueRecord.status,
             job: {
                 id: job.id,
                 title: job.title,
@@ -384,6 +365,8 @@ export class AutoApplyService {
                 return false;
             }
 
+            if (CLOSED_STATUSES.includes(fullApp.status)) return await this.cancel(queueJobId);
+
             // 2. Duplicate prevention & prior submission check
             if (["APPLIED", "SUBMITTED", "INTERVIEW", "ACCEPTED"].includes(fullApp.status)) {
                 console.log(`[AutoApplyService] Application #${fullApp.id} is already ${fullApp.status}.`);
@@ -425,13 +408,13 @@ export class AutoApplyService {
                         reason: "The candidate confirmed that the application was submitted.",
                         actor: "USER",
                     });
-                    await this.complete(queueJobId, fullApp, { submissionEvidence: "Confirmed by the candidate", method: "CANDIDATE" });
+                    await this.complete(queueJobId, fullApp, { source: "CANDIDATE", text: "You confirmed that the employer received it." });
                     return true;
                 }
                 if (checkpoint.submitAttempted) {
                     // Sending it again could apply twice, so only the candidate can allow that.
                     if (outcome !== "retry") {
-                        return await this.pause(queueJobId, fullApp, "unconfirmed", "The application was sent, but the employer's site did not confirm it.");
+                        return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED);
                     }
                     await checkpoints.allowResubmission(fullApp.id);
                 }
@@ -495,33 +478,19 @@ export class AutoApplyService {
             // 4. Determine ATS Provider
             const atsProvider = this.detectAtsProvider(jobUrl, jobOpening.atsProvider);
 
-            // Pre-submission approval check when configured
-            const requireApproval = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false";
-            if (requireApproval) {
-                const existingActions = await humanActionService.getAllActions(queueJob.userId, fullApp.id).catch(() => []);
-                const alreadyApproved = isSubmissionApproved(existingActions);
-
-                if (!alreadyApproved) {
-                    await humanActionService.createAction({
-                        userId: queueJob.userId,
-                        applicationId: fullApp.id,
-                        questions: [{
-                            selector: "submission_approval",
-                            label: `Final Submission Review & Sign-Off: Ready to submit application for ${jobOpening.title} at ${companyName}. Approve submission?`,
-                            type: "approval",
-                            required: true,
-                            hint: "Confirm approval in JobPilot dashboard to authorize the worker to finalize and submit this application.",
-                        }],
-                    });
-
-                    await applicationQueueService.markWaitingForUser(
-                        queueJobId,
-                        `User approval required before submitting to ${companyName} (${jobOpening.title})`,
-                        { verificationType: "SUBMISSION_APPROVAL" }
-                    );
-                    return false;
+            // Without an account nothing can be filled in, so that comes before the approval and the form.
+            if (needsAccount(atsProvider, jobUrl)) {
+                const { applyService } = await import("../browser/apply.service.js");
+                if (!(await applyService.isSignedIn({ userId: queueJob.userId, applicationId: fullApp.id, jobUrl }))) {
+                    return await this.pause(queueJobId, fullApp, "sign_in", `Sign in to ${companyName} first. JobPilot then fills in everything it knows about you.`);
                 }
             }
+
+            // The form is filled in first, and sent only once the candidate has approved these very answers.
+            const actions = process.env.REQUIRE_SUBMISSION_APPROVAL !== "false"
+                ? await humanActionService.getAllActions(queueJob.userId, fullApp.id)
+                : null;
+            const isApproved = actions ? (answers: Record<string, string>) => isSubmissionApproved(actions, fingerprintOf(answers)) : undefined;
 
             // 5. STEP 1: TAILORING (Skip if already resumed/tailored)
             let tailoredResult: { confidence?: "HIGH" | "MEDIUM" | "LOW" } = { confidence: "HIGH" };
@@ -563,6 +532,10 @@ export class AutoApplyService {
             console.log(`[AutoApplyService] Waiting for rate limiter slot on provider: ${atsProvider}`);
             await atsRateLimiter.waitForSlot(atsProvider);
 
+            // Preparing takes time, and the candidate may have withdrawn meanwhile.
+            const latest = await prisma.application.findUnique({ where: { id: fullApp.id }, select: { status: true } });
+            if (latest && CLOSED_STATUSES.includes(latest.status)) return await this.cancel(queueJobId);
+
             // 8. Transition to SUBMITTING (guarantees WAITING_FOR_USER -> RESUMED -> SUBMITTING lifecycle)
             await ApplicationStateMachine.transition({
                 applicationId: fullApp.id,
@@ -592,16 +565,12 @@ export class AutoApplyService {
                 },
             };
 
-            const apiResult = await applyAdapterRegistry.tryApiApply(adapterInput);
-            if (apiResult.success === true) {
-                console.log(`[AutoApplyService] ✅ Official API apply succeeded for #${fullApp.id}`);
-                await this.complete(queueJobId, fullApp, {
-                    atsProvider,
-                    confirmationId: apiResult.confirmationId,
-                    confirmationCode: apiResult.confirmationId,
-                    verifiedSubmission: true,
-                    method: "API",
-                });
+            // It sends at once and leaves nothing to check, so it is not used when the candidate has to approve.
+            const apiResult = isApproved ? null : await applyAdapterRegistry.tryApiApply(adapterInput);
+            if (apiResult?.success === true) {
+                // Sent, so it is never sent again, but without the employer's reference nothing shows that it arrived.
+                if (!apiResult.confirmationId) return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED);
+                await this.complete(queueJobId, fullApp, { source: "EMPLOYER", text: `Reference ${apiResult.confirmationId}`, url: jobUrl }, { atsProvider, confirmationId: apiResult.confirmationId, method: "API" });
                 return true;
             }
 
@@ -619,21 +588,12 @@ export class AutoApplyService {
                 resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
                 coverLetter: fullApp.coverLetterText ?? undefined,
                 candidateProfile: candidateContext || profile,
+                isApproved,
             });
 
-            if (result.success === true && result.status === "SUBMITTED") {
-                await this.complete(queueJobId, fullApp, {
-                    atsProvider,
-                    confirmationId: result.confirmationId,
-                    confirmationCode: result.confirmationId,
-                    verifiedSubmission: true,
-                    metadata: result.metadata,
-                    method: "PLAYWRIGHT",
-                });
-                return true;
-            }
-            if (result.stop === "already_applied") {
-                await this.complete(queueJobId, fullApp, { atsProvider, alreadyApplied: true, submissionEvidence: "The employer already has this application on file" });
+            if (result.success || result.stop === "already_applied") {
+                if (!isProof(result.proof)) return await this.pause(queueJobId, fullApp, "unconfirmed", UNCONFIRMED, result);
+                await this.complete(queueJobId, fullApp, result.proof, { atsProvider, confirmationId: result.confirmationId, metadata: result.metadata, method: "PLAYWRIGHT" });
                 return true;
             }
 
@@ -659,6 +619,14 @@ export class AutoApplyService {
         }
     }
 
+    private async cancel(queueJobId: string): Promise<false> {
+        await prisma.applicationQueue.update({
+            where: { id: queueJobId },
+            data: { status: "CANCELLED", completedAt: new Date(), lockedAt: null, lockedBy: null },
+        });
+        return false;
+    }
+
     private async failClosed(queueJobId: string, application: any, reason: string): Promise<false> {
         await checkpoints.clear(application.id);
         await applicationQueueService.markFailed(queueJobId, reason, false);
@@ -671,21 +639,17 @@ export class AutoApplyService {
         return false;
     }
 
-    private async complete(queueJobId: string, application: any, evidence: Record<string, unknown>): Promise<void> {
+    private async complete(queueJobId: string, application: any, proof: SubmissionProof, details: Record<string, unknown> = {}): Promise<void> {
         const role = `${application.job.title} at ${application.job.company?.name || "Company"}`;
-        await applicationQueueService.markCompleted(queueJobId, { ...evidence, jobUrl: application.job.url, completedAt: new Date().toISOString() });
+        const saved = await applicationQueueService.markCompleted(queueJobId, { ...details, proof, jobUrl: application.job.url, completedAt: new Date().toISOString() });
+        // The candidate is told only what was saved. The caller then asks them, and nothing is sent again.
+        if (saved === null) throw new Error("The result of your application could not be saved.");
         await checkpoints.clear(application.id);
         await auditService.create(application.userId, {
             action: "APPLICATION_SUBMITTED",
-            description: `Application submitted for ${role}`,
+            description: describeProof(proof.source, role).message,
             applicationId: application.id,
             jobId: application.jobId,
-        });
-        await notificationService.create(application.userId, {
-            type: evidence.alreadyApplied ? "APPLICATION_STATUS" : "APPLICATION_SUBMITTED",
-            title: evidence.alreadyApplied ? "Application Already on File" : "Application Submitted Successfully",
-            message: evidence.alreadyApplied ? `The employer already has your application for ${role}.` : `Your application for ${role} was submitted.`,
-            applicationId: application.id,
         });
     }
 
@@ -693,11 +657,22 @@ export class AutoApplyService {
     private async pause(queueJobId: string, application: any, kind: StopKind, reason: string, result?: ATSExecutionResult): Promise<false> {
         await checkpoints.pause(application.id, kind, reason, application.job.url)
             .catch((error) => logger.error("Checkpoint could not be saved", { applicationId: application.id, error: String(error).slice(0, 300) }));
-        await humanActionService.createAction({
-            userId: application.userId,
-            applicationId: application.id,
-            questions: questionsFor(kind, reason, result),
-        });
+        const questions = questionsFor(kind, reason, result);
+        if (kind === "approval") {
+            const answers = (await checkpoints.load(application.id))?.answers ?? {};
+            const earlier = (await humanActionService.getAllActions(application.userId, application.id))
+                .flatMap((action) => (Array.isArray(action.questions) ? (action.questions as unknown as HumanActionQuestion[]) : []))
+                .find((question) => question.type === "approval" && question.review)?.review ?? [];
+            for (const question of questions) {
+                question.fingerprint = fingerprintOf(answers);
+                // In the order of the form. A page that stayed open is read alone, so what was shown before comes first.
+                const review = new Map(earlier.map(({ label, value }) => [label, value]));
+                for (const { label, value } of question.review ?? []) review.set(label, value);
+                for (const [label, value] of Object.entries(answers)) review.set(label, value);
+                question.review = [...review].map(([label, value]) => ({ label, value }));
+            }
+        }
+        await humanActionService.createAction({ userId: application.userId, applicationId: application.id, questions });
         await applicationQueueService.markWaitingForUser(queueJobId, reason, {
             type: kind,
             verificationType: result?.verificationType,

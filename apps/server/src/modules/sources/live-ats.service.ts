@@ -7,11 +7,15 @@ import { matchesQuery, parseQuery } from "./opening-query.js";
 
 /** Employers that run their own career site instead of a hosted job board. */
 export const CAREER_SITE_SOURCES = ["microsoft", "amazon", "apple", "oracle", "eightfold", "smartrecruiters"];
-export const REMOTE_FEED_SOURCES = ["arbeitnow", "remoteok"];
-/** Read from the employer itself. Feeds republish other sites' adverts, which cannot be verified. */
+/**
+ * Every source of jobs. Each one is the employer's own career system: job
+ * aggregators republish adverts that nobody can verify, so none is used.
+ */
 export const EMPLOYER_SOURCES = ["greenhouse", "ashby", "lever", "workday", "google", ...CAREER_SITE_SOURCES];
 /** Boards that auto-apply supports. */
 export const AUTO_APPLY_SOURCES = ["greenhouse", "ashby", "lever", "workday"];
+
+const employerOnly = (sources?: string[]) => (sources ? sources.filter((source) => EMPLOYER_SOURCES.includes(source)) : EMPLOYER_SOURCES);
 
 export function toSourceJob(opening: StoredOpening): SourceJob {
     return {
@@ -27,6 +31,7 @@ export function toSourceJob(opening: StoredOpening): SourceJob {
         department: opening.department ?? undefined,
         employmentType: opening.employmentType ?? undefined,
         workMode: opening.workMode ?? undefined,
+        isRemote: opening.isRemote,
         salaryText: opening.salaryText ?? undefined,
         skills: opening.skills,
         publishedAt: opening.publishedAt ?? undefined,
@@ -54,17 +59,24 @@ class LiveAtsService {
     async searchSources(
         sources: string[] | undefined, input: SourceSearchInput, limit?: number, accept?: (opening: OpeningSummary) => boolean,
     ): Promise<SourceJob[]> {
-        await jobOpeningSync.ensureOpenings(sources);
+        const allowed = employerOnly(sources);
+        await jobOpeningSync.ensureOpenings(allowed);
         const openings = await repository.search({
             keyword: input.keyword,
             location: input.location,
             remote: input.remote,
             indiaOnly: input.indiaOnly,
-            sources,
+            sources: allowed,
             limit,
             accept,
+            category: input.category,
+            offset: input.offset,
         });
         return openings.map(toSourceJob);
+    }
+
+    countSources(sources: string[] | undefined, input: SourceSearchInput): Promise<number> {
+        return repository.count({ keyword: input.keyword, location: input.location, remote: input.remote, indiaOnly: input.indiaOnly, category: input.category, sources: employerOnly(sources) });
     }
 
     searchGreenhouse(input: SourceSearchInput): Promise<SourceJob[]> {
@@ -77,10 +89,6 @@ class LiveAtsService {
 
     searchLever(input: SourceSearchInput): Promise<SourceJob[]> {
         return this.searchSources(["lever"], input);
-    }
-
-    searchRemote(input: SourceSearchInput): Promise<SourceJob[]> {
-        return this.searchSources(REMOTE_FEED_SOURCES, input);
     }
 
     searchAll(input: SourceSearchInput): Promise<SourceJob[]> {

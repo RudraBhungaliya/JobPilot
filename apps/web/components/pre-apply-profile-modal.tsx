@@ -5,7 +5,6 @@ import {
   GraduationCap,
   Briefcase,
   User,
-  CheckCircle2,
   AlertCircle,
   X,
   ArrowRight,
@@ -14,7 +13,7 @@ import {
   Layers,
 } from "lucide-react";
 
-import { historyEntry } from "@/lib/history-entry";
+import { graduationDate, historyEntry } from "@/lib/history-entry";
 
 export interface PreApplyProfileData {
   firstName: string;
@@ -116,6 +115,12 @@ function PreApplyProfileForm({
     Array.isArray(formData.skills) ? formData.skills.join(", ") : ""
   );
 
+  // Only what the profile states. A year alone does not say whether the course is finished.
+  const course = profile?.educations?.[0];
+  const studyStatus = course?.currentlyStudying ? "Currently enrolled"
+    : course?.endDate && new Date(course.endDate) < new Date() ? "Completed"
+    : course?.endDate ? "In progress" : "Not stated";
+
   const [activeTab, setActiveTab] = useState<"education" | "experience" | "identity" | "preferences">("education");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -143,12 +148,12 @@ function PreApplyProfileForm({
         body: JSON.stringify({
           firstName: finalProfileData.firstName,
           lastName: finalProfileData.lastName,
-          email: finalProfileData.email,
+          email: finalProfileData.email || undefined,
           phone: finalProfileData.phone,
-          city: finalProfileData.city,
-          country: finalProfileData.country,
-          currentTitle: finalProfileData.currentTitle,
-          currentCompany: finalProfileData.currentCompany,
+          city: finalProfileData.city || undefined,
+          country: finalProfileData.country || undefined,
+          currentTitle: finalProfileData.currentTitle || undefined,
+          currentCompany: finalProfileData.currentCompany || undefined,
           yearsOfExperience: finalProfileData.yearsOfExperience,
           noticePeriod: finalProfileData.noticePeriodDays,
           noticePeriodDays: finalProfileData.noticePeriodDays,
@@ -166,16 +171,17 @@ function PreApplyProfileForm({
           gender: profile?.gender,
           race: profile?.race,
           skills: finalProfileData.skills.map((name) => ({ name })),
-          educations: [
+          educations: !finalProfileData.institution || !finalProfileData.highestDegree ? undefined : [
             {
               ...historyEntry(profile?.educations?.[0]),
               institution: finalProfileData.institution,
               degree: finalProfileData.highestDegree,
               fieldOfStudy: finalProfileData.fieldOfStudy || undefined,
+              endDate: graduationDate(finalProfileData.graduationYear, profile?.educations?.[0]?.endDate),
             },
             ...(profile?.educations ?? []).slice(1).map(historyEntry),
           ],
-          experiences: [
+          experiences: !finalProfileData.currentCompany || !finalProfileData.currentTitle ? undefined : [
             {
               ...historyEntry(profile?.experiences?.[0]),
               company: finalProfileData.currentCompany,
@@ -374,8 +380,7 @@ function PreApplyProfileForm({
                 <div>
                   <label className="text-[#1D1D1F] block mb-1.5 font-medium">Status</label>
                   <div className="rounded-lg border border-[#E5E7EB] bg-[#F5F5F7] p-3 text-[#1D1D1F] flex items-center justify-between">
-                    <span>Currently Enrolled / In Progress</span>
-                    <CheckCircle2 size={16} className="text-[#34C759]" />
+                    <span>{studyStatus}</span>
                   </div>
                 </div>
               </div>

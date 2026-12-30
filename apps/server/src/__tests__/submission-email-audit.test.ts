@@ -150,7 +150,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                 applicationId: testApp.id,
                 newStatus: "SUBMITTED",
                 reason: "Official employer submission verified on portal",
-                metadata: { confirmationCode, verifiedSubmission: true },
+                metadata: { confirmationCode, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
                 actor: "ATS_AGENT",
             });
 
@@ -169,7 +169,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                 applicationId: testApp.id,
                 newStatus: "SUBMITTED",
                 reason: "Worker retry / duplicate event",
-                metadata: { confirmationCode, verifiedSubmission: true },
+                metadata: { confirmationCode, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
                 actor: "QUEUE_WORKER",
             });
 
@@ -180,7 +180,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                 applicationId: testApp.id,
                 newStatus: "APPLIED",
                 reason: "Application queue marked completed",
-                metadata: { confirmationCode, verifiedSubmission: true },
+                metadata: { confirmationCode, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
                 actor: "QUEUE_WORKER",
             });
 
@@ -203,7 +203,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                 applicationId: testApp.id,
                 newStatus: "SUBMITTED",
                 reason: "Verified submission receipt",
-                metadata: { confirmationCode, verifiedSubmission: true },
+                metadata: { confirmationCode, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
                 actor: "ATS_AGENT",
             });
 
@@ -235,7 +235,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                     applicationId: testApp.id,
                     newStatus: "SUBMITTED",
                     reason: "Automated claim without proof",
-                    metadata: {}, // Missing confirmationCode and verifiedSubmission
+                    metadata: { confirmationCode: "LOOKS-REAL-1", verifiedSubmission: true }, // A claim, but nothing the employer said
                     actor: "ATS_AGENT",
                 });
             },
@@ -282,7 +282,7 @@ test("Submission Email Hook & Idempotency Final Audit Suite", async (t) => {
                 applicationId: testApp.id,
                 newStatus: "SUBMITTED",
                 reason: "Confirmed via Employer Careers Portal",
-                metadata: { confirmationCode: expectedCode, verifiedSubmission: true },
+                metadata: { confirmationCode: expectedCode, proof: { source: "EMPLOYER", text: "Thank you for applying!" } },
                 actor: "ATS_AGENT",
             });
 

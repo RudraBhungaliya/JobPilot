@@ -75,7 +75,7 @@ export async function detectHumanVerification(page: FormPage): Promise<HumanVeri
     const inputs = await page.locator("input:not([type=hidden]):visible, textarea:visible, select:visible").count().catch(() => 0);
     if (inputs > 2) return { detected: false };
     const text = (await page.locator("body").innerText().catch(() => "")).toLowerCase();
-    if (/verify you are human|checking your browser|just a moment\.\.\.|complete the security check|solve the puzzle|security verification required|unusual traffic|bot challenge/.test(text)) {
+    if (/verify you are human|checking your browser|just a moment\.\.\.|complete the security check|solve the puzzle|security verification required|unusual traffic|bot challenge|security check[\s\S]*support id/.test(text)) {
         return { detected: true, type: "SECURITY_CHALLENGE", message: "The site is asking to verify that you are human." };
     }
     if (/verification email sent|check your email to verify|sent (you )?a verification (link|code)|verify your email/.test(text)) {
@@ -87,11 +87,44 @@ export async function detectHumanVerification(page: FormPage): Promise<HumanVeri
     return { detected: false };
 }
 
-export async function detectSignIn(page: Page, fieldCount: number): Promise<boolean> {
+/** The page is a sign-in page, not a page that merely links to one. */
+export async function asksForPassword(page: Page): Promise<boolean> {
     if (await anyVisible(page.locator('input[type="password"]')).catch(() => false)) return true;
-    if (/accounts\.google\.com|login\.microsoftonline|login\.live\.com|idmsa\.apple\.com|\/(login|signin|sign-in|sso)\b/i.test(page.url())) return true;
+    return /accounts\.google\.com|login\.microsoftonline|login\.live\.com|idmsa\.apple\.com|\/(login|signin|sign-in|sso)\b/i.test(page.url());
+}
+
+export async function detectSignIn(page: Page, fieldCount: number): Promise<boolean> {
+    if (await asksForPassword(page)) return true;
     if (fieldCount > 1) return false;
     return anyVisible(page.getByRole("button", { name: /^(sign in|log ?in|continue with (google|email|linkedin)|create (an )?account)/i })).catch(() => false);
+}
+
+const WORKDAY = /myworkday(jobs|site)\.com|workday\.com/i;
+const WORKDAY_CONTENT = '[data-automation-id="adventureButton"]:visible, [data-automation-id="applyManually"]:visible, [data-automation-id="errorContainer"]:visible, input:visible, [data-automation-id*="signIn" i]:not([data-automation-id="utilityButtonSignIn"]):visible';
+
+/** Some sites are blank at first and draw their page later. False when nothing appeared. */
+export async function waitForContent(page: Page, timeout = 15_000): Promise<boolean> {
+    if (WORKDAY.test(page.url())) {
+        const content = page.locator(WORKDAY_CONTENT);
+        await content.or(page.getByText(/^(security check|verify you are human)/i)).first().waitFor({ timeout }).catch(() => {});
+        return anyVisible(content);
+    }
+    return page.waitForFunction(() => (document.body?.innerText ?? "").trim() !== "", undefined, { timeout: Math.min(timeout, 5_000) }).then(() => true, () => false);
+}
+
+/** Whether the page still offers to sign in, also when its form is not open. */
+async function isSignedOut(page: Page, fieldCount: number): Promise<boolean> {
+    if (await anyVisible(page.locator('[data-automation-id="utilityButtonSignIn"]')).catch(() => false)) return true;
+    return detectSignIn(page, fieldCount);
+}
+
+export type SignInState = "signed_in" | "signed_out" | "unknown";
+
+/** A page that has not appeared yet, or that asks for a check, proves nothing. */
+export async function readSignInState(page: Page, fieldCount: () => Promise<number>): Promise<SignInState> {
+    if (!(await waitForContent(page))) return "unknown";
+    if ((await detectHumanVerification(page)).detected) return "unknown";
+    return (await isSignedOut(page, await fieldCount())) ? "signed_out" : "signed_in";
 }
 
 export async function isPostingClosed(page: Page): Promise<boolean> {
@@ -102,12 +135,12 @@ export async function isPostingClosed(page: Page): Promise<boolean> {
 
 export type ButtonKind = "submit" | "next" | "apply";
 
-const BUTTONS = 'button:visible, input[type="submit"]:visible, input[type="button"]:visible, [role="button"]:visible, a:visible';
+const BUTTONS = 'button:visible, input[type="submit"]:visible, input[type="button"]:visible, [role="button"]:visible, [role="tab"]:visible, a:visible';
 const NOT_THESE = /linkedin|indeed|google|facebook|apple|seek|dropbox|sign ?in|log ?in|draft|later|cancel|back|previous|share|alert|referral|refer a|upload|attach|autofill|similar|search|filter|how to|view all/i;
 const KINDS: Record<ButtonKind, RegExp> = {
     submit: /^(submit( (my |your )?application)?|send( my| your)? application|complete (my |your )?application|finish( application)?|apply( now)?|submit and apply|confirm and submit)$/i,
     next: /^(next( step| page)?|continue( application| to .{1,30})?|save (and|&) (continue|next)|proceed|review( application| (and|&) submit)?)$/i,
-    apply: /^(apply( now| here| manually| online| today)?|apply (for|to) (this |the )?(job|role|position|opening)|apply on company (site|website)|start (your )?application|i'?m interested|begin application|continue application)$/i,
+    apply: /^(apply( now| here| manually| online| today)?|apply (for|to) (this |the )?(job|role|position|opening)|apply on company (site|website)|start (your )?application|i'?m interested|begin application|continue application|application( form)?)$/i,
 };
 
 /** Finds a button by its meaning. Third-party "Apply with…" buttons are never used. */
@@ -126,6 +159,8 @@ export async function findButton(root: FormPage, kind: ButtonKind): Promise<Loca
     };
     // The last match is the one at the end of the form.
     let index = kind === "apply" ? labels.findIndex(matches) : labels.findLastIndex(matches);
+    // "Apply manually" is a choice that covers the "Apply" button which opened it.
+    if (kind === "apply") index = Math.max(index, labels.findIndex((label) => matches(label) && /manually/i.test(label.text)));
     if (index < 0 && kind === "submit") {
         index = labels.findLastIndex((label) => label.submits && !label.disabled && !NOT_THESE.test(label.text) && !KINDS.next.test(label.text));
     }

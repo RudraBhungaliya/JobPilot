@@ -7,6 +7,8 @@ export interface CheckpointQuestion {
   required: boolean;
   options?: string[];
   hint?: string;
+  /** For an approval: everything that will be sent. */
+  review?: Array<{ label: string; value: string }>;
 }
 
 /** Steps that the candidate completes elsewhere, so there is nothing to type. */

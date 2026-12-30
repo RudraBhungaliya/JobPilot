@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { JobSearchLoop, ResumeVersion } from "../lib/domain-types";
+import { JobSearchLoop, UploadedResume } from "../lib/domain-types";
 import {
   Activity,
   Plus,
@@ -18,7 +18,9 @@ import {
 } from "./icons";
 
 interface JobSearchLoopsViewProps {
-  resumes?: ResumeVersion[];
+  resumes?: UploadedResume[];
+  /** Changes when the server reports news about a loop. */
+  news?: number;
   profile?: {
     fullName?: string;
     email?: string;
@@ -43,6 +45,8 @@ function queueSummary(data: { dispatchedCount: number; pipelineSync?: { autoAppl
   const parts = [`${data.dispatchedCount} added to the queue.`];
   const count = (code: string) => sync.skipped?.filter((job) => job.code === code).length ?? 0;
   if (count("UNTRUSTED_SOURCE") > 0) parts.push(`${count("UNTRUSTED_SOURCE")} can only be applied to on the employer's site.`);
+  if (count("ALREADY_APPLIED") > 0) parts.push(`${count("ALREADY_APPLIED")} you had already applied to.`);
+  if (count("LOW_MATCH") > 0) parts.push(`${count("LOW_MATCH")} matched too little and were only saved.`);
   if (count("JOB_CLOSED") > 0) parts.push(`${count("JOB_CLOSED")} had just closed.`);
   if (sync.remainingDailyQuota === 0) parts.push("Today's limit is reached.");
   return parts.join(" ");
@@ -50,6 +54,7 @@ function queueSummary(data: { dispatchedCount: number; pipelineSync?: { autoAppl
 
 export function JobSearchLoopsView({
   resumes = [],
+  news = 0,
   profile,
   onNavigateToDiscovery,
   onSelectLoop,
@@ -83,11 +88,15 @@ export function JobSearchLoopsView({
     autoApplyEnabled: false,
     dailyApplicationLimit: 10,
     dailyDiscoveryLimit: 50,
+    minimumMatchScore: 70,
     priorityStrategy: "RELEVANCE",
-    resumeId: activeResumes.find((r) => r.isDefault)?.id || activeResumes[0]?.id || "primary-candidate-cv",
+    resumeId: "",
     excludedCompanies: [] as string[],
     includedCompanies: [] as string[],
   });
+
+  // The list arrives after the first render, so the default is chosen when it is needed.
+  const selectedResume = activeResumes.find((r) => r.id === formData.resumeId) ?? activeResumes.find((r) => r.isDefault) ?? activeResumes[0];
 
   const [wizardError, setWizardError] = useState<string | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
@@ -95,7 +104,6 @@ export function JobSearchLoopsView({
   const [newLocationInput, setNewLocationInput] = useState("");
 
   const fetchLoops = async () => {
-    setIsLoading(true);
     try {
       const res = await fetch("/api/v1/loops");
       const data = await res.json();
@@ -109,9 +117,12 @@ export function JobSearchLoopsView({
     }
   };
 
+  // Live updates arrive as news. The timer covers the time when the connection is down.
   useEffect(() => {
     void fetchLoops();
-  }, []);
+    const timer = setInterval(() => void fetchLoops(), 10_000);
+    return () => clearInterval(timer);
+  }, [news]);
 
   /** Text typed into a field counts even when it was not added with Enter. */
   const withPendingInput = () => {
@@ -127,6 +138,7 @@ export function JobSearchLoopsView({
   const missingSearchInfo = (data: typeof formData): string | null => {
     if (!data.name) return "Give the loop a name.";
     if (data.targetJobTitles.length === 0) return "Add at least one target job title.";
+    if (!selectedResume) return "Upload a resume on the dashboard first. The loop needs a file to apply with.";
     return null;
   };
 
@@ -163,7 +175,7 @@ export function JobSearchLoopsView({
       const res = await fetch("/api/v1/loops", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, resumeId: data.resumeId || activeResumes[0]?.id }),
+        body: JSON.stringify({ ...data, resumeId: selectedResume?.id }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
@@ -499,7 +511,7 @@ export function JobSearchLoopsView({
                       key={res.id}
                       onClick={() => setFormData({ ...formData, resumeId: res.id })}
                       className={`flex items-center justify-between rounded-xl border p-3.5 cursor-pointer transition-all ${
-                        formData.resumeId === res.id
+                        selectedResume?.id === res.id
                           ? "border-[#0071E3] bg-[#0071E3]/5 ring-1 ring-[#0071E3]/30"
                           : "border-[#E5E7EB] bg-white hover:border-[#D1D5DB]"
                       }`}
@@ -509,19 +521,14 @@ export function JobSearchLoopsView({
                         <div>
                           <h4 className="font-semibold text-[#1D1D1F]">{res.name}</h4>
                           <span className="text-[11px] text-[#6E6E73]">
-                            {res.roleFocus} &middot; {res.topSkills.length} competencies indexed
+                            Uploaded {new Date(res.updatedAt).toLocaleDateString()}
                           </span>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        {res.atsScore && (
-                          <span className="rounded-full bg-[#34C759]/10 px-2.5 py-0.5 font-mono text-[10px] text-[#248A3D] border border-[#34C759]/20 font-semibold">
-                            {res.atsScore}% ATS Ready
-                          </span>
-                        )}
                         <input
                           type="radio"
-                          checked={formData.resumeId === res.id}
+                          checked={selectedResume?.id === res.id}
                           onChange={() => setFormData({ ...formData, resumeId: res.id })}
                           className="accent-[#0071E3]"
                         />
@@ -626,7 +633,7 @@ export function JobSearchLoopsView({
                     </div>
                     <input
                       type="range"
-                      min="3"
+                      min="1"
                       max="10"
                       value={formData.dailyApplicationLimit}
                       onChange={(e) => setFormData({ ...formData, dailyApplicationLimit: Number(e.target.value) })}
@@ -653,12 +660,30 @@ export function JobSearchLoopsView({
                   </div>
                 </div>
 
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="minimum-match" className="font-semibold text-[#1D1D1F]">Minimum Match Score</label>
+                    <span className="font-mono text-[#0071E3] font-bold">{formData.minimumMatchScore}%</span>
+                  </div>
+                  <input
+                    id="minimum-match"
+                    type="range"
+                    min="70"
+                    max="95"
+                    step="5"
+                    value={formData.minimumMatchScore}
+                    onChange={(e) => setFormData({ ...formData, minimumMatchScore: Number(e.target.value) })}
+                    className="w-full accent-[#0071E3]"
+                  />
+                  <span className="text-[10px] text-[#6E6E73]">Only jobs that match your profile at least this well enter the queue</span>
+                </div>
+
                 <div className="space-y-2.5 pt-2">
                   <label className="flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 cursor-pointer">
                     <div>
                       <span className="font-semibold text-[#1D1D1F] block">Autonomous Auto-Apply</span>
                       <span className="text-[11px] text-[#6E6E73]">
-                        Automatically dispatch matching jobs to Playwright automation queue.
+                        Add matching jobs to the application queue. You approve each one before it is sent.
                       </span>
                     </div>
                     <input
@@ -689,7 +714,7 @@ export function JobSearchLoopsView({
                     <div>
                       <span className="text-[#6E6E73] block font-mono">ATTACHED CV</span>
                       <span className="text-[#1D1D1F] font-medium">
-                        {activeResumes.find((r) => r.id === formData.resumeId)?.name || activeResumes[0]?.name || "Primary CV"}
+                        {selectedResume?.name || "No resume uploaded"}
                       </span>
                     </div>
                     <div>
@@ -704,7 +729,7 @@ export function JobSearchLoopsView({
                 <div className="rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 text-xs text-[#1D1D1F] flex items-center gap-2.5">
                   <AlertTriangle size={16} className="text-[#FF9500] shrink-0" />
                   <span>
-                    {formData.autoApplyEnabled ? "Matching jobs are added to your application queue when you run this loop." : "Matching jobs are only saved. You choose which ones to apply to."}
+                    {formData.autoApplyEnabled ? "Every run, daily or started by you, adds matching jobs to your queue. Nothing is sent before you approve it." : "Matching jobs are only saved. You choose which ones to apply to."}
                   </span>
                 </div>
               </div>
@@ -849,7 +874,7 @@ export function JobSearchLoopsView({
                 <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#E5E7EB] text-center">
                   <div className="rounded-xl bg-[#F5F5F7] p-2.5 border border-[#E5E7EB]">
                     <span className="font-mono text-sm font-bold text-[#1D1D1F]">
-                      {loop.realtimeStats?.appliedCount ?? loop.appliedCount}
+                      {loop.realtimeStats?.appliedCount ?? 0}
                     </span>
                     <span className="block text-[10px] text-[#6E6E73] uppercase mt-0.5 font-medium">Applied</span>
                   </div>

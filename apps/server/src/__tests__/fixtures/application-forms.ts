@@ -72,14 +72,37 @@ const PAGES: Record<string, string> = {
     "/frame": page('<h1>Careers</h1><iframe src="/simple" width="600" height="400"></iframe>'),
     "/simple": simple(`${send("/simple")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
     "/silent": simple(send("/silent")),
+    // None of these say that the application arrived.
+    "/says-later": simple(`${send("/says-later")} document.body.innerHTML = '<h1>Almost there</h1><p>Once your application has been submitted, we will email you.</p><p>Have you already applied?</p><p>Thank you for your interest in joining us.</p>';`),
+    "/toast-only": simple(`${send("/toast-only")} document.body.insertAdjacentHTML('beforeend', '<p role="status">Application submitted successfully</p>');`),
+    "/mixed": simple(`${send("/mixed")} document.body.innerHTML = '<p>Thank you for applying!</p><p>Something went wrong. Your application was not saved.</p>';`),
+    // The words of a real employer, which confirm it without "submitted" or "received".
+    "/polite": simple(`${send("/polite")} document.body.innerHTML = '<p>Thank you for your interest in joining the Everpure team!</p><p>Now that you\u2019ve taken the first step by submitting your application, our team will carefully review your resume and qualifications.</p>';`),
+    "/on-file": simple(`${send("/on-file")} document.body.innerHTML = '<p>You have already applied for this job.</p>';`),
     "/refuses": simple("document.querySelector('[name=email]').setAttribute('aria-invalid', 'true');"),
     "/captcha": simple(send("/captcha"), '<div class="h-captcha" style="width:300px;height:80px">I am human</div>'),
     "/login": page('<form><label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>'),
     "/members": simple(`${send("/members")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
+    // Drawn late, with a "Sign In" link in the header and a choice that covers the "Apply" button.
+    "/portal": page(`<div id="app"></div><script>setTimeout(() => {
+        app.innerHTML = '<button>Sign In</button><h1>Engineer</h1><button id="apply">Apply</button><div id="choice" hidden style="position:fixed;inset:0;background:#fff"><button>Autofill with Resume</button><button id="manual">Apply Manually</button></div>';
+        document.querySelector('#apply').onclick = () => { document.querySelector('#choice').hidden = false; };
+        document.querySelector('#manual').onclick = () => { location.href = '/login'; };
+    }, 1500)</script>`),
     // The code is valid only on the page that asked for it.
     "/code": page(`<div id="app"><label>Code <input autocomplete="one-time-code" name="otp"></label><button onclick="check()">Verify</button></div>
         <script>window.expected = String(Math.floor(100000 + Math.random() * 900000)); fetch('/code-sent', { method: 'POST', body: JSON.stringify({ code: [expected] }) });
         window.check = () => { if (document.querySelector('input').value === expected) location.href = '/simple'; };</script>`),
+    // Its own address, and it stays a sign-in page for someone who is signed in already.
+    "/portal-login": page(`<form onsubmit="event.preventDefault(); document.cookie = 'portal=SESSION; path=/'; localStorage.setItem('portal', 'SESSION'); location.href = '/portal-home'">
+        <label>Email <input name="email"></label><label>Password <input type="password" name="pw"></label><button>Sign in</button></form>`),
+    // The last page has no fields, and its button is called "Apply now".
+    "/apply-last": page(`<div id="app"><form><label>First name * <input name="first" required></label><label>Email * <input name="email" required></label></form><button onclick="last()">Next</button></div>
+        <script>const app = document.getElementById('app'); window.last = () => { const first = document.querySelector('[name=first]').value; app.innerHTML = '<p>Almost done</p><button>Apply now</button>';
+        app.querySelector('button').onclick = async () => { await fetch('/submit/apply-last', { method: 'POST', body: JSON.stringify({ first: [first] }) }); app.innerHTML = '<p>Your application has been submitted.</p>'; }; };</script>`),
+    "/portal-home": page("<h1>Welcome back</h1><p>Your profile</p>"),
+    "/gated": simple(`${send("/gated")} document.body.innerHTML = '<p>Your application has been submitted.</p>';`),
+    "/gated-later": page('<form><label>First name * <input name="first" required></label><label>Email * <input name="email" required></label></form><button onclick="location.href = \'/gated\'">Next</button>'),
     "/closed": page("<h1>This job is no longer available</h1>"),
     "/otp": page(`<label>Code <input autocomplete="one-time-code" name="otp"></label><button onclick="if (document.querySelector('input').value === '482913') location.href = '/simple'">Verify</button>`),
 };
@@ -87,6 +110,7 @@ const PAGES: Record<string, string> = {
 /** A stand-in for employers' sites, so that tests never contact a real one. */
 export async function startForms() {
     const submissions: Submission[] = [];
+    let session = 1;
     const server = http.createServer((request, response) => {
         const path = request.url!.split("?")[0]!;
         if (request.method === "POST") {
@@ -103,10 +127,15 @@ export async function startForms() {
             response.end(PAGES["/login"]!.replace("<form>", `<form onsubmit="event.preventDefault(); document.cookie = 'signed_in=1; path=/'; location.reload()">`));
             return;
         }
+        if (path === "/gated" && !(request.headers.cookie ?? "").includes(`portal=portal-session-${session}`)) {
+            response.writeHead(302, { Location: "/portal-login" });
+            response.end();
+            return;
+        }
         response.writeHead(PAGES[path] ? 200 : 404, { "Content-Type": "text/html; charset=utf-8" });
-        response.end(PAGES[path] ?? "");
+        response.end((PAGES[path] ?? "").replaceAll("SESSION", `portal-session-${session}`));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    return { url, submissions, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+    return { url, submissions, expireSessions: () => { session++; }, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }

@@ -1,4 +1,4 @@
-import matchingService from "./matching.service.js";
+import matchingService, { unknownTitleStack } from "./matching.service.js";
 import scoringService from "./scoring.service.js";
 
 import type {
@@ -13,8 +13,14 @@ import type {
     LoopCriteriaInput,
 } from "./evaluation.types.js";
 
-import { buildCandidateFit, canReach, findSkillGap, findUnsuitable, roleFitScore, type UnsuitableReason } from "../../matching/job-suitability.js";
+import { buildCandidateFit, canReach, classifySeniority, findSkillGap, findUnsuitable, roleFitScore, type UnsuitableReason } from "../../matching/job-suitability.js";
 import type { CandidateContext } from "../candidate/candidate.types.js";
+
+/** A job named after technologies that the candidate does not know. */
+const UNKNOWN_STACK_PENALTY = 15;
+/** Up to this many years, jobs that are explicitly for beginners come first. */
+const BEGINNER_YEARS = 1;
+const BEGINNER_BONUS = 5;
 
 class EvaluationService {
     /**
@@ -171,7 +177,11 @@ class EvaluationService {
             eduRes.score * 0.10
         );
 
-        let matchScore = Math.max(0, Math.min(100, Math.round(rawScore)));
+        const unknownStack = unknownTitleStack(job.title, candidateSkills);
+        const forBeginners = fit.years !== null && fit.years <= BEGINNER_YEARS && ["intern", "entry"].includes(classifySeniority(job.title).level ?? "");
+        const adjusted = rawScore - (unknownStack.length > 0 ? UNKNOWN_STACK_PENALTY : 0) + (forBeginners ? BEGINNER_BONUS : 0);
+
+        let matchScore = Math.max(0, Math.min(100, Math.round(adjusted)));
 
         // A job in another field, out of reach, or far above the candidate's level
         // is not a match, however many keywords it shares with the resume.
@@ -185,6 +195,8 @@ class EvaluationService {
         // 9. Collect transparent reasons
         const reasons: string[] = [];
         if (unsuitable) reasons.push(unsuitable.message);
+        if (unknownStack.length > 0) reasons.push(`It is a ${unknownStack.join(" and ")} role, which is not among your skills`);
+        if (forBeginners) reasons.push("It is meant for candidates at the start of their career");
         if (skillRes.reason) reasons.push(skillRes.reason);
         if (expRes.reason) reasons.push(expRes.reason);
         if (locRes.reason) reasons.push(locRes.reason);

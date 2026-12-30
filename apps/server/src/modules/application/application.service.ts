@@ -17,7 +17,11 @@ import type {
     UpdateApplicationDTO,
 } from "./application.validators.js";
 import { prisma } from "@jobpilot/database";
+import agentRunStatusService from "../agent/agent-run-status.service.js";
+import { CLOSED_STATUSES, SENT_STATUSES } from "../matching/job-gate.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
+
+const NEEDS_PROOF = "An application is marked as sent only through the employer's confirmation or the candidate's own answer.";
 
 class ApplicationService {
     /**
@@ -73,7 +77,7 @@ class ApplicationService {
                     id: question.id || question.field || question.selector || `question-${index + 1}`,
                     label: question.label || question.field || question.selector || "",
                     field: question.field || question.selector || "",
-                    type: ["text", "textarea", "select", "boolean"].includes(question.type) ? question.type : "text",
+                    type: ["text", "textarea", "select", "boolean", "sign_in"].includes(question.type) ? question.type : "text",
                     aiProposedValue: typeof resolvedAnswer === "string" ? resolvedAnswer : undefined,
                     userEditedValue: typeof resolvedAnswer === "string" ? resolvedAnswer : undefined,
                     confidence: typeof question.confidence === "number" ? question.confidence : undefined,
@@ -119,6 +123,7 @@ class ApplicationService {
             appliedAt: raw.appliedAt ? new Date(raw.appliedAt).toISOString() : undefined,
             lastUpdated: this.formatRelativeTime(raw.updatedAt),
             confirmationCode: raw.confirmationCode || undefined,
+            submissionProof: raw.submissionProof || undefined,
             rejectionReason: raw.rejectionReason || undefined,
             interviewRound: raw.interviewRound || undefined,
             scorecard: raw.scorecard || undefined,
@@ -143,6 +148,7 @@ class ApplicationService {
 
     async createApplication(userId: string, data: CreateApplicationDTO): Promise<BackendApplicationDTO> {
         if (!data.jobId) throw new AppError("A persisted job ID is required.", 400);
+        if (data.status && SENT_STATUSES.includes(data.status)) throw new AppError(NEEDS_PROOF, 400, "SUBMISSION_PROOF_REQUIRED");
         const job = await prisma.job.findFirst({ where: { id: data.jobId, userId } });
         if (!job) throw new AppError("Job not found for this candidate.", 404);
         const resume = data.resumeId
@@ -192,6 +198,8 @@ class ApplicationService {
             throw new AppError("Application not found", 404);
         }
 
+        if (data.status === "SUBMITTED" || data.status === "APPLIED") throw new AppError(NEEDS_PROOF, 400, "SUBMISSION_PROOF_REQUIRED");
+
         // Validate stage transition if status is being updated
         if (data.status && data.status !== existing.status) {
             const isValid = isValidStageTransition(
@@ -210,6 +218,18 @@ class ApplicationService {
 
         const updated = await applicationRepository.update(id, data);
 
+        // The queue entry follows, so that a worker never continues an application that is over.
+        if (data.status && data.status !== existing.status) {
+            const sent = SENT_STATUSES.includes(data.status) && data.status !== "REJECTED";
+            if (sent || CLOSED_STATUSES.includes(data.status)) {
+                await prisma.applicationQueue.updateMany({
+                    where: { applicationId: id, status: { not: "COMPLETED" } },
+                    data: { status: sent ? "COMPLETED" : "CANCELLED", completedAt: new Date(), lockedAt: null, lockedBy: null },
+                });
+            }
+            await agentRunStatusService.syncForApplication(id);
+        }
+
         // Record audit log for the transition
         try {
             await prisma.auditLog.create({
@@ -217,7 +237,7 @@ class ApplicationService {
                     userId: updated.userId,
                     applicationId: updated.id,
                     jobId: updated.jobId,
-                    action: data.status === "SUBMITTED" ? "APPLICATION_SUBMITTED" : data.status === "RUNNING" ? "APPLICATION_STARTED" : "APPLICATION_CREATED",
+                    action: data.status === "RUNNING" ? "APPLICATION_STARTED" : "APPLICATION_CREATED",
                     description: data.status
                         ? `Application stage transitioned to ${data.status}${data.rejectionReason ? ` (Reason: ${data.rejectionReason})` : ""}`
                         : "Application details updated.",

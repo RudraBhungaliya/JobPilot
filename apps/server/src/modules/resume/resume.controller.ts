@@ -1,5 +1,7 @@
 import type { Request, Response } from "express";
 import fs from "node:fs/promises";
+import { AppError } from "../../core/errors/AppError.js";
+import profileService from "../profile/profile.service.js";
 import resumeService from "./resume.service.js";
 import resumeParserService from "./resume-parser.service.js";
 import { uploadResumeSchema } from "./resume.validators.js";
@@ -23,7 +25,7 @@ class ResumeController {
             const result = await resumeService.parseFile(file.path, file.originalname);
             return res.status(200).json({ success: true, data: result });
         } catch (err: any) {
-            return res.status(500).json({ success: false, message: err.message || "Failed to parse resume file." });
+            return res.status(err instanceof AppError ? err.statusCode : 500).json({ success: false, message: err.message || "Failed to parse resume file." });
         } finally {
             await fs.unlink(file.path).catch(() => undefined);
         }
@@ -36,28 +38,27 @@ class ResumeController {
         if (!file) {
             return res.status(400).json({
                 success: false,
-                message: "Resume file is required",
+                message: "Upload a resume as a PDF, DOCX, TXT or image file.",
             });
         }
 
-        const resume = await resumeService.createResume(
-            req.user.id,
-            body,
-            file.path,
-            file.originalname,
-            file.path
-        );
+        let resume;
+        try {
+            resume = await resumeService.createResume(req.user.id, body, file.path, file.originalname, file.path);
+        } catch (error) {
+            // Without a stored resume nothing refers to the file any more.
+            await fs.unlink(file.path).catch(() => undefined);
+            // Anything else, such as a database error, is not the fault of the file.
+            if (!(error instanceof AppError)) throw error;
+            return res.status(error.statusCode).json({ success: false, message: error.message });
+        }
 
-        const extractedText = (resume.extractedText || "").slice(0, 12000);
-        const parsedData = await resumeParserService.parseText(extractedText);
+        const extracted = await resumeParserService.parseText(resume.extractedText ?? "");
+        const profile = await profileService.mergeResume(req.user.id, extracted, resume.id);
 
         return res.status(201).json({
             success: true,
-            data: {
-                resume,
-                extracted: parsedData,
-                profileUpdates: parsedData,
-            },
+            data: { resume, extracted, profileUpdates: extracted, profile },
         });
     }
 
@@ -72,10 +73,12 @@ class ResumeController {
             }
 
             const parsedData = await resumeParserService.parseText(text);
+            const profile = req.body.saveToProfile === true ? await profileService.mergeResume(req.user.id, parsedData) : undefined;
 
             return res.status(200).json({
                 success: true,
                 data: parsedData,
+                profile,
             });
         } catch (err: any) {
             return res.status(500).json({

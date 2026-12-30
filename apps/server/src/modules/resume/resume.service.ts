@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import resumeRepository from "./resume.repository.js";
 import resumeExtractor from "./resume.extractor.js";
 import resumeParser from "./resume.parser.js";
@@ -5,6 +6,11 @@ import resumeParserService from "./resume-parser.service.js";
 
 import type { UploadResumeDTO } from "./resume.validators.js";
 import path from "node:path";
+import { AppError } from "../../core/errors/AppError.js";
+
+import { isUploadedResume } from "./uploaded-resume.js";
+
+export const UPLOAD_DIR = path.resolve(process.cwd(), "uploads/resumes");
 
 class ResumeService {
     async parseFile(filePath: string, originalName: string) {
@@ -31,7 +37,7 @@ class ResumeService {
     ) {
         const targetPath = filePath || fileUrl;
         const extractedText = targetPath ? await resumeExtractor.extract(targetPath, originalName) : "";
-        if (!extractedText.trim()) throw new Error("Resume parser returned no readable text.");
+        if (!extractedText.trim()) throw new AppError("No text could be read from this file. Upload a PDF, DOCX or TXT file with selectable text.", 422, "RESUME_UNREADABLE");
 
         return resumeRepository.create({
             title: dto.title || path.parse(originalName).name,
@@ -53,11 +59,16 @@ class ResumeService {
     }
 
     async getUserResumes(userId: string) {
-        return resumeRepository.findByUserId(userId);
+        const resumes = await resumeRepository.findByUserId(userId);
+        return resumes.map((resume) => ({ ...resume, hasFile: isUploadedResume(resume) }));
     }
 
     async deleteResume(id: string) {
-        return resumeRepository.delete(id);
+        const resume = await resumeRepository.delete(id);
+        // Only files that were uploaded here. A resume can also point to an address or another path.
+        const file = path.resolve(resume.fileUrl);
+        if (path.dirname(file) === UPLOAD_DIR) await fs.unlink(file).catch(() => undefined);
+        return resume;
     }
 }
 

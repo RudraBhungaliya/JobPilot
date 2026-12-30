@@ -19,10 +19,13 @@ export async function POST(
       ? `${backendUrl}/api/v1/applications/${id}/resolve-checkpoint?token=${encodeURIComponent(checkpointToken)}`
       : `${backendUrl}/api/v1/applications/${id}/resolve-checkpoint`;
 
+    // Tells the server which browser the employer's page may be open in.
+    const brands = req.headers.get("sec-ch-ua");
     const backendRes = await fetch(backendEndpoint, {
       method: "POST",
       headers: getBackendHeaders(req, {
         "Content-Type": "application/json",
+        ...(brands ? { "Sec-CH-UA": brands } : {}),
         ...(checkpointToken ? { "X-Checkpoint-Token": checkpointToken } : {}),
       }),
       body: JSON.stringify({ ...body, ...(checkpointToken ? { token: checkpointToken } : {}) }),
