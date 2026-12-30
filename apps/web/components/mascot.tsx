@@ -135,7 +135,7 @@ export function Mascot({ facts, ready, onNavigate, onCleanUp }: {
   const speaking = ready && !open && advice.mood === "alert" && dismissed !== advice.id;
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2">
+    <div className="fixed bottom-20 right-3 lg:bottom-5 lg:right-5 z-40 flex flex-col items-end gap-2">
       {open && (
         <section id="pip-panel" aria-label="Help from Pip" className="flex max-h-[calc(100vh-8rem)] w-80 max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white text-xs shadow-xl">
           <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3">

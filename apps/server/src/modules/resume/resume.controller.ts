@@ -1,3 +1,4 @@
+import { publicMessage } from "../../core/errors/public-message.js";
 import type { Request, Response } from "express";
 import fs from "node:fs/promises";
 import { AppError } from "../../core/errors/AppError.js";
@@ -25,7 +26,7 @@ class ResumeController {
             const result = await resumeService.parseFile(file.path, file.originalname);
             return res.status(200).json({ success: true, data: result });
         } catch (err: any) {
-            return res.status(err instanceof AppError ? err.statusCode : 500).json({ success: false, message: err.message || "Failed to parse resume file." });
+            return res.status(err instanceof AppError ? err.statusCode : 500).json({ success: false, message: publicMessage(err, "Failed to parse resume file.") });
         } finally {
             await fs.unlink(file.path).catch(() => undefined);
         }
@@ -83,7 +84,7 @@ class ResumeController {
         } catch (err: any) {
             return res.status(500).json({
                 success: false,
-                message: err.message || "Failed to parse resume text.",
+                message: publicMessage(err, "Failed to parse resume text."),
             });
         }
     }

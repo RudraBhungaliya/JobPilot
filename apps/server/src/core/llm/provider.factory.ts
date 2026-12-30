@@ -1,5 +1,6 @@
 import geminiProvider from "./gemini.provider.js";
 import openaiProvider from "./openai.provider.js";
+import logger from "../logger/logger.js";
 import type { GenerateOptions, LLMProvider } from "./provider.interface.js";
 
 class ResilientLLMProvider implements LLMProvider {
@@ -30,7 +31,7 @@ class ResilientLLMProvider implements LLMProvider {
             try {
                 return await primary.generate(prompt, options);
             } catch (err: any) {
-                console.warn(`[LLMFactory] Primary provider (${preferred}) failed: ${err.message}. Trying fallback provider...`);
+                logger.warn("The preferred language model failed", { preferred, err });
             }
         }
 
@@ -50,7 +51,7 @@ class ResilientLLMProvider implements LLMProvider {
             try {
                 return await primary.generateJSON<T>(prompt, options);
             } catch (err: any) {
-                console.warn(`[LLMFactory] Primary provider (${preferred}) failed: ${err.message}. Trying fallback provider...`);
+                logger.warn("The preferred language model failed", { preferred, err });
             }
         }
 

@@ -55,9 +55,9 @@ Traditional job automation scripts rely on brittle web-scraping heuristics, subm
   - Sources: Google, Microsoft, Amazon, Apple and Netflix; employers on Workday, Oracle, Eightfold, SmartRecruiters, Greenhouse, Lever and Ashby. Every source is the employer's own career system. Job aggregators are not used, because their adverts cannot be verified. The list is in `modules/sources/job-boards.constants.ts`.
   - Search by role, skill, city, country, remote or anywhere, with synonyms such as SDE and software engineer.
 - **AI-Powered ATS Tailoring & Evaluation**:
-  - LLM-assisted resume tailoring aligning candidate experiences to target job descriptions.
+  - LLM-assisted rewording of the uploaded resume for a job, to copy or save. Applications attach the file that the candidate uploaded.
   - Multi-dimensional ATS match scorecards evaluating skills, experience, and role alignment.
-  - Contextual 200+ character cover letter generation tailored to company mission.
+  - Cover letters written only from the candidate's resume, when a form has an upload field for one. The candidate reads the letter, with all answers, before approving. If no language model is available, nothing is invented.
 - **Form Filling**:
   - Answers come from the candidate, their saved answers, their profile, and lastly AI grounded in their profile and resume.
   - Legal and eligibility questions are never guessed. If the profile has no answer, the application pauses and asks.
@@ -182,7 +182,7 @@ flowchart TD
 | **1** | **Search Loop Engine** | Evaluates active recurring loops, discovers target openings via API scrapers or live boards, normalizes metadata, and persists records to `Job`. |
 | **2** | **Candidate Matching** | Analyzes the candidate profile against job requirements. Computes semantic relevance and ATS scorecards. Matches above threshold are moved to `ApplicationStatus.QUEUED`. |
 | **3** | **Queue Worker & Pacing** | Claims pending jobs with pessimistic row locking (`lockedAt`, `lockedBy`), checks company rate limits via Bottleneck, and paces requests. |
-| **4** | **Resume & Letter Tailoring** | Gemini/OpenAI engine generates tailored ATS bullet points and a targeted cover letter, attaching the tailored resume buffer. |
+| **4** | **Resume & Letter Tailoring** | Compares the resume with the job and stores the notes with the application. A cover letter is written only if the form has an upload field for one. The uploaded resume file is what gets attached. |
 | **5** | **Form Filling** | Opens the application in a browser from `BrowserPool`, fills each step, uploads the resume, and saves progress after every step. |
 | **6** | **Checkpoint (Conditional)** | On a CAPTCHA, sign-in, one-time code, unanswered question or error, the worker saves its place, moves to `WAITING_FOR_USER`, and emails the candidate. |
 | **7** | **Checkpoint Resolution** | The candidate answers on `/checkpoint/:id`, and the application continues from the saved step. |
@@ -196,7 +196,7 @@ flowchart TD
 | Category | Technology | Purpose & Repository Verification |
 |:---|:---|:---|
 | **Monorepo Architecture** | pnpm Workspaces | Root package manager organizing `apps/` and `packages/` |
-| **Frontend Framework** | Next.js 16.2.10 (React 19.2.4) | Server-rendered and dynamic App Router cockpit with Turbopack |
+| **Frontend Framework** | Next.js 16.5.3 (React 19.2.4) | Server-rendered and dynamic App Router cockpit with Turbopack |
 | **Styling & Icons** | Tailwind CSS v4, Lucide React | High-performance styling and interface iconography |
 | **Backend Framework** | Express 5.2.1 (Node.js 20+) | High-throughput REST API with native Promise error handling |
 | **Database & ORM** | PostgreSQL, Prisma 7.10.0 | Relational database with `@prisma/adapter-pg` connection pool |
@@ -236,8 +236,8 @@ flowchart TD
 - **Responsibility**: Evaluates job descriptions against candidate qualifications and generates tailored assets.
 - **Key Operations**:
   - Evaluates keyword density, hard skills, and experience overlaps to generate a 0–100 match score.
-  - Generates ATS-optimized resume bullet points tailored to specific job postings.
-  - Produces company-specific cover letters adhering to tone and character constraints.
+  - Rewords the resume for a job posting without adding facts.
+  - Produces company-specific cover letters from facts in the resume.
 - **Dependencies**: `@google/genai`, OpenAI API, fallback heuristic matchers.
 
 ### 5.4. Application State Machine (`apps/server/src/modules/application/application-state-machine.ts`)
@@ -453,7 +453,7 @@ All routes are mounted under `/api/v1` and return standard JSON payloads. Protec
 | `POST` | `/api/v1/resumes` | Uploads and parses a PDF or DOCX resume | Yes |
 | `POST` | `/api/v1/resumes/preview` | Ephemerally extracts text and skills without database persistence | No |
 | `POST` | `/api/v1/resumes/parse-text` | Extracts structured experience and skills from raw text | Optional |
-| `POST` | `/api/v1/ai/tailor` | Generates targeted resume bullet points for a target job | Yes |
+| `POST` | `/api/v1/ai/tailor` | Rewords the given text, or else the uploaded resume, for a job. Fails when no language model answers | Yes |
 | `POST` | `/api/v1/ai/cover-letter` | Generates a 200+ character company-specific cover letter | Yes |
 | `POST` | `/api/v1/ai/rank` | Computes multidimensional ATS scorecard and match percentage | Yes |
 
@@ -614,7 +614,8 @@ Configure environment variables in `apps/server/.env` (and `apps/web/.env.local`
 | `BROWSER_POOL_MAX` | Maximum concurrent browser contexts in pool | `2` | No |
 | `LLM_PROVIDER` | Primary AI provider (`gemini` or `openai`) | `gemini` | No |
 | `GEMINI_API_KEY` | Google Gemini API key for tailoring and scoring | `AIzaSy...` | Optional |
-| `GEMINI_MODEL` | Target Gemini model | `gemini-1.5-flash` | No |
+| `GEMINI_MODEL` | Target Gemini model | `gemini-3.5-flash` | No |
+| `WEB_PROXY_SECRET` | The same random value for the API and the web app when they run on different hosts, so that attempt limits count per visitor | output of `openssl rand -hex 32` | Production |
 | `OPENAI_API_KEY` | OpenAI API key (alternative provider) | `sk-...` | Optional |
 | `OPENAI_MODEL` | Target OpenAI model | `gpt-4o-mini` | No |
 | `RESEND_API_KEY` | Resend API key for transactional emails | `re_...` | Optional |
@@ -648,7 +649,7 @@ A CI/CD pipeline is configured in [`.github/workflows/ci.yaml`](.github/workflow
 
 - **Service Container**: Automatically starts an isolated PostgreSQL 16 container.
 - **Dependency Caching**: Caches `pnpm` store based on `pnpm-lock.yaml`.
-- **Database Generation**: Generates Prisma client types and applies schema via `prisma db push`.
+- **Database Generation**: Generates Prisma client types and applies the migrations via `prisma migrate deploy`.
 - **Browser Installation**: Sets up Playwright Chromium binaries with OS dependencies.
 - **Full Monorepo Builds**: Verifies type safety and bundles both `@jobpilot/server` and `@jobpilot/web`.
 - **Regression Suite**: Executes the complete backend test suite before allowing merges to `main`.
@@ -659,6 +660,8 @@ A CI/CD pipeline is configured in [`.github/workflows/ci.yaml`](.github/workflow
 - `DEV_AUTH_ENABLED=true` uses one local account without a sign-in. It is ignored in production, and the API then only accepts connections from the same computer.
 - To give the local account a real sign-in: `pnpm --filter @jobpilot/server account:claim you@example.com`.
 - In production the server refuses to start without `JWT_SECRET`, `CORS_ORIGINS`, an `https://` `WEB_URL` and working email settings.
+- The web app passes on every visitor's address together with `WEB_PROXY_SECRET`. Set the same value on both hosts, or all customers share one limit for failed sign-ins and emails.
+- Every answer of the API has an `X-Request-Id`, which is also in its log. Logs hold neither tokens nor search terms.
 - Attempt limits are kept in memory, so run one API process, or give `express-rate-limit` a shared store first.
 - Customers sign in to employers' sites inside JobPilot: the page runs in a browser on the server, shown as pictures, and their clicks and keys are passed on without being stored. `REMOTE_BROWSER=true` turns this on in development, where a window opens otherwise. `REMOTE_BROWSER_MAX` limits how many are open at once.
 - Some employers, Workday among them, ask server browsers to prove that a person is there, and may refuse them. JobPilot leaves that check to the customer.
@@ -685,8 +688,11 @@ JobPilot uses the native Node.js test runner combined with `tsx` for high-speed,
 pnpm test
 
 # Run a specific test suite
-cd apps/server
-NODE_ENV=test JWT_SECRET=jobpilot-test-only-secret-not-for-production REQUIRE_SUBMISSION_APPROVAL=false node --import tsx --test src/__tests__/submission-email-audit.test.ts
+pnpm test src/__tests__/submission-email-audit.test.ts
+
+# Types and code style
+pnpm typecheck
+pnpm lint
 ```
 
 ### Verified Test Categories & Acceptance Evidence

@@ -7,9 +7,10 @@ export const rankJobSchema = z.object({
 });
 
 export const tailorResumeSchema = z.object({
-    resumeText: z.string().min(1),
+    /** Left out to use the candidate's uploaded resume. */
+    resumeText: z.string().trim().min(1).max(100_000).optional(),
 
-    jobDescription: z.string().min(1),
+    jobDescription: z.string().trim().min(1).max(100_000),
 });
 
 export const coverLetterSchema = z.object({

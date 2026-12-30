@@ -1,3 +1,4 @@
+import logger from "../../core/logger/logger.js";
 import detectorService from "./detector.service.js";
 import parserService from "./parser.service.js";
 import normalizerService from "./normalizer.service.js";
@@ -53,7 +54,7 @@ class CrawlerService {
                     });
                 }
             } catch (err) {
-                console.error(`Failed to process job at ${sourceJob.url}:`, err);
+                logger.warn("Job page could not be read", { url: sourceJob.url, err });
             }
         }
 

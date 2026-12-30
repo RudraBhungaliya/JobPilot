@@ -12,7 +12,7 @@ export class HealthController {
     const workerStatus = {
       activeWorkers: queueWorker.activeCount,
       concurrency: queueWorker.concurrency,
-      isRunning: queueWorker.isRunning ? queueWorker.isRunning() : true,
+      isRunning: queueWorker.isRunning(),
     };
 
     const schedulerStatus = loopExecutionEngine.getStatus();

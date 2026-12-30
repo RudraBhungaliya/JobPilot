@@ -15,6 +15,12 @@ class CandidateMapper {
     // The profile does not say for which countries this holds, so the candidate has to look at the job.
     const dependsOnJob = /country.{0,40}\b(job|role|position|applying|located)\b|(stated|this|job).?location|location.{0,20}\b(role|job|position)\b/.test(key);
     if (dependsOnJob && /sponsor|\bvisa\b|authori[sz]|legally|right.?to.?work|eligible.?to.?work/.test(key)) return unknown;
+    // Before the rules for employers and job titles, which these questions often mention too.
+    if (/sponsor/.test(key)) {
+      // "Can you work without sponsorship?" asks for the opposite.
+      if (/without|\bnot\b|n't|\bno\b/.test(key)) return unknown;
+      if (/\b(require|need)/.test(key)) return yesNo(context.sponsorshipRequired);
+    }
     return null;
   }
 
@@ -106,7 +112,7 @@ class CandidateMapper {
 
     if (/current.?employer|current.?company|\borganization\b|\bemployer\b|company.?name|present.?company|working.?at|where.?do.?you.?work/.test(key)
       // These mention an employer without asking for the current one.
-      && !/how.?did|hear.?about|learn|divers|inclusi|equal.?opportunit|previous|former|\bpast\b|\bever\b|agreement|refer|why/.test(key)
+      && !/how.?did|hear.?about|learn|divers|inclusi|equal.?opportunit|previous|former|\bpast\b|\bever\b|agreement|refer|why|sponsor|\bvisa\b|authori[sz]/.test(key)
       && context.currentCompany) {
       return { value: context.currentCompany, source: "PROFILE", confidence: "HIGH" };
     }

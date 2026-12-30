@@ -1,3 +1,4 @@
+import { publicMessage } from "../../core/errors/public-message.js";
 import type { Request, Response } from "express";
 import analyticsService from "./analytics.service.js";
 
@@ -8,7 +9,7 @@ export class AnalyticsController {
       const data = await analyticsService.getOverview(userId);
       res.status(200).json({ success: true, data });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load overview analytics" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load overview analytics") });
     }
   }
 
@@ -18,7 +19,7 @@ export class AnalyticsController {
       const data = await analyticsService.getFunnel(userId);
       res.status(200).json({ success: true, data });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load funnel analytics" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load funnel analytics") });
     }
   }
 
@@ -31,7 +32,7 @@ export class AnalyticsController {
         data: { rates: overview.conversionRates },
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load conversion analytics" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load conversion analytics") });
     }
   }
 
@@ -41,7 +42,7 @@ export class AnalyticsController {
       const data = await analyticsService.getSourcesAndTiers(userId);
       res.status(200).json({ success: true, data });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load source analytics" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load source analytics") });
     }
   }
 
@@ -51,7 +52,7 @@ export class AnalyticsController {
       const data = await analyticsService.getFailures(userId);
       res.status(200).json({ success: true, data });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load failure analytics" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load failure analytics") });
     }
   }
 
@@ -67,7 +68,7 @@ export class AnalyticsController {
       const data = await analyticsService.getActivity(userId, days);
       res.status(200).json({ success: true, data });
     } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message || "Failed to load activity time-series" });
+      res.status(500).json({ success: false, message: publicMessage(err, "Failed to load activity time-series") });
     }
   }
 
@@ -96,7 +97,7 @@ export class AnalyticsController {
         data: audit,
       });
     } catch (err: any) {
-      res.status(err.statusCode || 500).json({ success: false, message: err.message || "Failed to record event" });
+      res.status(err.statusCode || 500).json({ success: false, message: publicMessage(err, "Failed to record event") });
     }
   }
 }

@@ -33,6 +33,8 @@ export interface CoverLetterInput {
     jobTitle?: string;
     candidateName?: string;
     candidateSkills?: string[];
+    /** What the candidate asked to stress. */
+    instruction?: string;
 }
 
 export interface SelectorResult {

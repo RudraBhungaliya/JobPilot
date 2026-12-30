@@ -398,6 +398,17 @@ describe("CandidateMapper", () => {
     assert.equal(ans.source, "UNKNOWN");
   });
 
+  it("never answers a sponsorship question with the current employer", () => {
+    const label = "Will you require employer sponsorship for a visa or work authorization, either now or in the future?";
+    const context = { currentCompany: "Example Ltd", currentTitle: "Engineer" } as CandidateContext;
+    assert.equal(mapper.resolve("q1", label, context).value, "");
+    assert.equal(mapper.resolve("q1", label, { ...context, sponsorshipRequired: false }).value, "No");
+    assert.equal(mapper.resolve("q1", label, { ...context, sponsorshipRequired: true }).value, "Yes");
+    const opposite = "Can you work for any employer without visa sponsorship?";
+    assert.equal(mapper.resolve("q2", opposite, { ...context, sponsorshipRequired: false }).value, "");
+    assert.equal(mapper.resolve("employer", "Current employer", context).value, "Example Ltd");
+  });
+
   it("should not invent values when context lacks data", () => {
     const emptyCtx: CandidateContext = {};
     const ans = mapper.resolve("firstName", "First Name", emptyCtx);

@@ -17,7 +17,8 @@ export interface ATSExecutionContext {
     resumeOriginalName?: string;
     resumeBuffer?: Uint8Array;
     resumeContentType?: string;
-    coverLetter?: string;
+    /** Written only when the form has a place for it. */
+    coverLetter?: () => Promise<string | null>;
     candidateProfile?: any;
     /** The page is already where the application stopped. */
     pageIsOpen?: boolean;

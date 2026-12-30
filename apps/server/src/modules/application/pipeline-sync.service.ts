@@ -29,7 +29,8 @@ export interface SyncJobResult {
   created: boolean;
   queued: boolean;
   queueId?: string;
-  matchScore: number;
+  /** Null when it could not be worked out. */
+  matchScore: number | null;
 }
 
 export interface SkippedJob {
@@ -115,7 +116,7 @@ export class PipelineSyncService {
           status: existingApp.status,
           created: false,
           queued: false,
-          matchScore: existingApp.matchScore ?? 75,
+          matchScore: existingApp.matchScore,
         };
       }
 
@@ -144,7 +145,7 @@ export class PipelineSyncService {
           created: false,
           queued: Boolean(queueRecord),
           queueId: queueRecord?.id,
-          matchScore: existingApp.matchScore ?? 75,
+          matchScore: existingApp.matchScore,
         };
       }
 
@@ -163,7 +164,7 @@ export class PipelineSyncService {
           status: "SAVED",
           created: false,
           queued: false,
-          matchScore: existingApp.matchScore ?? 75,
+          matchScore: existingApp.matchScore,
         };
       }
 
@@ -173,7 +174,7 @@ export class PipelineSyncService {
         status: existingApp.status,
         created: false,
         queued: false,
-        matchScore: existingApp.matchScore ?? 75,
+        matchScore: existingApp.matchScore,
       };
     }
 
@@ -195,7 +196,7 @@ export class PipelineSyncService {
     }
 
     // 4. Extract or evaluate match score & scorecard
-    let matchScore = 75;
+    let matchScore: number | null = null;
     let scorecard: any = {};
 
     if (job.notes) {
@@ -210,7 +211,7 @@ export class PipelineSyncService {
       }
     }
 
-    if (matchScore === 75 && (!job.notes || Object.keys(scorecard).length === 0)) {
+    if (matchScore === null) {
       try {
         const context = await jobMatchingService.getRealCandidateContext(userId, effectiveResumeId);
         const evaluated = jobMatchingService.matchJob(context, {
@@ -223,8 +224,8 @@ export class PipelineSyncService {
         });
         matchScore = evaluated.matchScore;
         scorecard = evaluated;
-      } catch {
-        // Safe default
+      } catch (err) {
+        logger.warn({ err, jobId }, "The match score could not be worked out");
       }
     }
 
