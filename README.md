@@ -666,6 +666,17 @@ A CI/CD pipeline is configured in [`.github/workflows/ci.yaml`](.github/workflow
 - Customers sign in to employers' sites inside JobPilot: the page runs in a browser on the server, shown as pictures, and their clicks and keys are passed on without being stored. `REMOTE_BROWSER=true` turns this on in development, where a window opens otherwise. `REMOTE_BROWSER_MAX` limits how many are open at once.
 - Some employers, Workday among them, ask server browsers to prove that a person is there, and may refuse them. JobPilot leaves that check to the customer.
 
+### Web app on Vercel
+
+Import the repository in Vercel, set **Root Directory** to `apps/web`, and enter these under **Settings > Environment Variables**. Nothing about the deployment is written in the code. Vercel applies a changed value with the next deployment, so redeploy after a change.
+
+| Name | Value |
+|:---|:---|
+| `JOBPILOT_API_URL` | Address of the API, for example `https://<your-api>.onrender.com` |
+| `WEB_PROXY_SECRET` | The same value as in the API |
+
+Database, AI and email settings belong to the API and are not needed in Vercel.
+
 ### Production Deployment Considerations
 
 1. **Database Migrations**: In production environments, never run `pnpm db:push`. Instead, execute `pnpm db:migrate:deploy` as part of your deployment release step.
