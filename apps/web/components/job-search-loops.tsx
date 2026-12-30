@@ -208,10 +208,12 @@ export function JobSearchLoopsView({
         setLoops((prev) =>
           prev.map((l) => (l.id === loop.id ? { ...l, status: nextStatus } : l))
         );
+        return;
       }
-    } catch (err) {
-      console.error("Failed to update status", err);
+    } catch {
+      // Told below.
     }
+    setRunResultToast({ message: "The loop could not be changed. Please try again.", type: "error" });
   };
 
   const handleToggleAutoApply = async (loop: JobSearchLoop) => {
@@ -241,12 +243,12 @@ export function JobSearchLoopsView({
         await fetchLoops();
       } else {
         setRunResultToast({
-          message: data.message || "Failed to execute loop.",
+          message: data.message || "The search could not be run. Please try again.",
           type: "error",
         });
       }
-    } catch (err) {
-      setRunResultToast({ message: "Network error during loop run.", type: "error" });
+    } catch {
+      setRunResultToast({ message: "JobPilot did not answer. The search may still be running, so check again in a minute.", type: "error" });
     } finally {
       setRunningLoopId(null);
       setTimeout(() => setRunResultToast(null), 10_000);
@@ -258,10 +260,12 @@ export function JobSearchLoopsView({
       const res = await fetch(`/api/v1/loops/${loopId}`, { method: "DELETE" });
       if (res.ok) {
         setLoops((prev) => prev.filter((l) => l.id !== loopId));
+        return;
       }
-    } catch (err) {
-      console.error("Failed to delete loop", err);
+    } catch {
+      // Told below.
     }
+    setRunResultToast({ message: "The loop could not be deleted. Please try again.", type: "error" });
   };
 
   const handleAddTitle = () => {
@@ -308,11 +312,11 @@ export function JobSearchLoopsView({
               <Activity size={17} />
             </div>
             <h1 className="text-xl font-bold tracking-tight text-[#1D1D1F]">
-              Autonomous Job Search Loops & Campaigns
+              Search loops
             </h1>
           </div>
           <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-            Continuous background discovery across Greenhouse, Lever, Ashby, and Workday with automated Playwright submission and rate-governed queues.
+            A search loop looks for new openings that fit your profile, again and again. It can also add the best ones to your queue.
           </p>
         </div>
 
@@ -351,7 +355,7 @@ export function JobSearchLoopsView({
             {/* Stepper Header */}
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-4">
               <div>
-                <h3 className="text-base font-semibold text-[#1D1D1F]">Create Autonomous Job Search Loop</h3>
+                <h3 className="text-base font-semibold text-[#1D1D1F]">Create a search loop</h3>
                 <p className="text-xs text-[#6E6E73] mt-0.5">
                   Step {activeStep} of 5 &middot;{" "}
                   {activeStep === 1 && "Search & Target Information"}
@@ -681,7 +685,7 @@ export function JobSearchLoopsView({
                 <div className="space-y-2.5 pt-2">
                   <label className="flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-[#F5F5F7] p-3.5 cursor-pointer">
                     <div>
-                      <span className="font-semibold text-[#1D1D1F] block">Autonomous Auto-Apply</span>
+                      <span className="font-semibold text-[#1D1D1F] block">Add matches to the queue</span>
                       <span className="text-[11px] text-[#6E6E73]">
                         Add matching jobs to the application queue. You approve each one before it is sent.
                       </span>
@@ -742,7 +746,7 @@ export function JobSearchLoopsView({
                   <Zap size={24} />
                 </div>
                 <div>
-                  <h3 className="text-base font-semibold text-[#1D1D1F]">Activate Autonomous Loop</h3>
+                  <h3 className="text-base font-semibold text-[#1D1D1F]">Start the search loop</h3>
                   <p className="text-xs text-[#6E6E73] max-w-md mx-auto mt-1">
                     The first search starts right away, then the loop runs once a day. It saves only open jobs that fit your profile.
                   </p>
@@ -804,7 +808,7 @@ export function JobSearchLoopsView({
           <div>
             <h3 className="text-base font-semibold text-[#1D1D1F]">No Job Search Loops Active</h3>
             <p className="text-xs text-[#6E6E73] max-w-sm mt-1">
-              Create your first autonomous search loop to continuously crawl ATS boards and apply at scale.
+              Create your first search loop to find new openings without searching yourself.
             </p>
           </div>
           <button

@@ -51,20 +51,28 @@ export class ApplicationQueueService {
                 }
 
                 await jobGate.assertQueueable(input.userId, input.applicationId, input.minimumScore);
-                // If failed or cancelled, re-activate queue entry
-                return await prisma.applicationQueue.update({
-                    where: { id: existing.id },
+                // Failed or cancelled before. It starts over, with all its attempts.
+                await prisma.applicationQueue.updateMany({
+                    where: { id: existing.id, status: { not: "PROCESSING" } },
                     data: {
-                        status: "QUEUED",
                         // It enters the queue again, so it counts towards today's limit.
                         createdAt: new Date(),
                         availableAt: input.availableAt || new Date(),
-                        lockedAt: null,
-                        lockedBy: null,
+                        attempts: 0,
+                        completedAt: null,
                         lastError: null,
                         priority: input.priority ?? existing.priority,
                     },
                 });
+                // This also releases the entry to the workers. An application that stayed archived or
+                // withdrawn would be cancelled again as soon as a worker looked at it.
+                await ApplicationStateMachine.transition({
+                    applicationId: input.applicationId,
+                    newStatus: "QUEUED",
+                    reason: "Application added to the queue again",
+                    actor: "SYSTEM",
+                });
+                return await prisma.applicationQueue.findUnique({ where: { id: existing.id } });
             }
 
             await jobGate.assertQueueable(input.userId, input.applicationId, input.minimumScore);
@@ -78,7 +86,7 @@ export class ApplicationQueueService {
                     actor: "SYSTEM",
                 });
             } catch (transitionErr) {
-                logger.debug({ transitionErr }, "State machine transition failed during enqueue");
+                logger.warn({ err: transitionErr, applicationId: input.applicationId }, "State machine transition failed during enqueue");
             }
 
             // Create new persistent database queue record
@@ -96,7 +104,9 @@ export class ApplicationQueueService {
             return queueRecord;
         } catch (err) {
             if (err instanceof JobNotEligibleError) throw err;
-            logger.debug({ err }, "ApplicationQueueService.enqueue error");
+            // Two requests at the same moment: the other one has queued it.
+            if ((err as { code?: string }).code === "P2002") return prisma.applicationQueue.findUnique({ where: { applicationId: input.applicationId } });
+            logger.error({ err, applicationId: input.applicationId }, "Application could not be queued");
             return null;
         }
     }
@@ -126,7 +136,7 @@ export class ApplicationQueueService {
             }
             return result.count;
         } catch (err) {
-            logger.debug({ err }, "Error in reclaimStaleLocks");
+            logger.warn({ err }, "Stale queue locks could not be released");
             return 0;
         }
     }
@@ -227,7 +237,8 @@ export class ApplicationQueueService {
                     },
                 },
             });
-        } catch {
+        } catch (err) {
+            logger.error({ err }, "The next application could not be taken from the queue");
             return null;
         }
     }
@@ -291,12 +302,12 @@ export class ApplicationQueueService {
                     actor: "QUEUE_WORKER",
                 });
             } catch (stateErr) {
-                logger.debug({ stateErr }, "State machine transition failed during markWaitingForUser");
+                logger.error({ err: stateErr, applicationId: queueRecord.applicationId }, "Application could not be marked as waiting for the candidate");
             }
 
             return queueRecord;
         } catch (err) {
-            logger.debug({ err }, "ApplicationQueueService.markWaitingForUser error");
+            logger.error({ err, queueId: id }, "Queue entry could not be marked as waiting");
             return null;
         }
     }
@@ -344,12 +355,12 @@ export class ApplicationQueueService {
                     actor: "USER",
                 });
             } catch (stateErr) {
-                logger.debug({ stateErr }, "State machine transition failed during resumeWaitingJob");
+                logger.error({ err: stateErr, applicationId }, "Application could not be marked as resumed");
             }
 
             return await prisma.applicationQueue.findUnique({ where: { id: queueRecord.id } });
         } catch (err) {
-            logger.debug({ err }, "ApplicationQueueService.resumeWaitingJob error");
+            logger.error({ err, applicationId }, "Application could not be resumed");
             return null;
         }
     }
@@ -392,7 +403,7 @@ export class ApplicationQueueService {
                         actor: "QUEUE_WORKER",
                     });
                 } catch (stateErr) {
-                    logger.debug({ stateErr }, "State machine transition failed during markFailed retry");
+                    logger.error({ err: stateErr, applicationId: queueRecord.applicationId }, "Application could not be marked for a retry");
                 }
 
                 return updated;
@@ -418,12 +429,12 @@ export class ApplicationQueueService {
                     actor: "QUEUE_WORKER",
                 });
             } catch (stateErr) {
-                logger.debug({ stateErr }, "State machine transition failed during permanent markFailed");
+                logger.error({ err: stateErr, applicationId: queueRecord.applicationId }, "Application could not be marked as failed");
             }
 
             return updated;
         } catch (err) {
-            logger.debug({ err }, "ApplicationQueueService.markFailed error");
+            logger.error({ err, queueId: id }, "Queue entry could not be marked as failed");
             return null;
         }
     }
@@ -432,21 +443,17 @@ export class ApplicationQueueService {
      * Fetch user's queue records and current status
      */
     async getUserQueue(userId: string) {
-        try {
-            return await prisma.applicationQueue.findMany({
-                where: { userId },
-                include: {
-                    application: {
-                        include: {
-                            job: { include: { company: true } },
-                        },
+        return prisma.applicationQueue.findMany({
+            where: { userId },
+            include: {
+                application: {
+                    include: {
+                        job: { include: { company: true } },
                     },
                 },
-                orderBy: { createdAt: "desc" },
-            });
-        } catch {
-            return [];
-        }
+            },
+            orderBy: { createdAt: "desc" },
+        });
     }
 }
 

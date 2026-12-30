@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { Suspense, useState, useEffect, useRef } from "react";
 import {
   Upload,
   FileText,
@@ -32,7 +32,7 @@ import {
   GraduationCap,
 } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import type { UploadedResume } from "../lib/domain-types";
 import { RequireSession } from "../components/require-session";
 import { ServerStatus } from "../components/server-status";
@@ -46,6 +46,17 @@ const AccountSettings = dynamic(() => import("../components/account-settings").t
 const EmailUpdates = dynamic(() => import("../components/email-updates").then((module) => module.EmailUpdates));
 const PreApplyProfileModal = dynamic(() => import("../components/pre-apply-profile-modal").then((module) => module.PreApplyProfileModal));
 const Mascot = dynamic(() => import("../components/mascot").then((module) => module.Mascot));
+
+type Tab = "dashboard" | "jobs" | "loops" | "pipeline" | "interventions" | "profile";
+/** `short` is for the bar at the bottom of small screens. */
+const TABS: Array<{ id: Tab; label: string; short: string; icon: typeof BarChart3 }> = [
+  { id: "dashboard", label: "Dashboard", short: "Home", icon: BarChart3 },
+  { id: "jobs", label: "Job Openings", short: "Jobs", icon: Target },
+  { id: "loops", label: "Search Loops", short: "Loops", icon: Activity },
+  { id: "pipeline", label: "Application Queue", short: "Queue", icon: Layers },
+  { id: "interventions", label: "Interventions", short: "Action", icon: ShieldAlert },
+  { id: "profile", label: "Profile Vault", short: "Profile", icon: User },
+];
 
 /** Live updates bring changes at once. This only catches what they missed. */
 const REFRESH_MS = 60_000;
@@ -290,15 +301,24 @@ const JOBS_PER_PAGE = 40;
 export default function Home() {
   return (
     <RequireSession>
-      <Cockpit />
+      <Suspense>
+        <Cockpit />
+      </Suspense>
     </RequireSession>
   );
 }
 
 function Cockpit() {
   const router = useRouter();
-  // Navigation Tabs: dashboard | jobs | pipeline | loops | profile | reviews | interventions
-  const [currentTab, setCurrentTab] = useState<"dashboard" | "jobs" | "pipeline" | "loops" | "profile" | "reviews" | "interventions">("dashboard");
+  // Kept in the address, so that reloading, the back button and links work.
+  const requestedTab = useSearchParams()?.get("tab") ?? "";
+  const currentTab: Tab = requestedTab === "reviews" ? "interventions" : TABS.find(({ id }) => id === requestedTab)?.id ?? "dashboard";
+  const setCurrentTab = (tab: Tab) => {
+    setIsNotificationsOpen(false);
+    if (tab === currentTab) return;
+    window.history.pushState(null, "", tab === "dashboard" ? "/" : `/?tab=${tab}`);
+    window.scrollTo(0, 0);
+  };
 
   // Candidate & Resume State
   const [resumes, setResumes] = useState<UploadedResume[]>([]);
@@ -318,16 +338,6 @@ function Cockpit() {
     job: JobOpening;
     isGenerating: boolean;
     tailoredResumeText?: string;
-  } | null>(null);
-
-  // AI Match Banner
-  const [aiMatchBanner, setAiMatchBanner] = useState<{
-    visible: boolean;
-    candidateName: string;
-    title: string;
-    skillsCount: number;
-    matchesCount: number;
-    topJob?: string;
   } | null>(null);
 
   // Job Filters
@@ -356,10 +366,9 @@ function Cockpit() {
   const [pipelineFilter, setPipelineFilter] = useState<string>("IN_QUEUE");
   const [isCleaning, setIsCleaning] = useState(false);
   const [applicationsLoaded, setApplicationsLoaded] = useState(false);
+  const [applicationsError, setApplicationsError] = useState(false);
   const [profileLoaded, setProfileLoaded] = useState(false);
 
-  // Human-in-the-Loop Checkpoint Modal
-  const [directCheckpointId, setDirectCheckpointId] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<"success" | "error">("success");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [preApplyModalOpen, setPreApplyModalOpen] = useState(false);
@@ -403,10 +412,13 @@ function Cockpit() {
   const [queuedJobAlert, setQueuedJobAlert] = useState<{ title: string; company: string; id: string } | null>(null);
 
   // Toast feedback helper
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const showToast = (msg: string, tone: "success" | "error" = "success") => {
     setToastMessage(msg);
     setToastTone(tone);
-    setTimeout(() => setToastMessage(null), 4500);
+    clearTimeout(toastTimer.current);
+    // Long enough to read it.
+    toastTimer.current = setTimeout(() => setToastMessage(null), Math.max(4500, msg.length * 70));
   };
 
   // Convert raw backend job to JobOpening
@@ -432,7 +444,7 @@ function Cockpit() {
       canonicalUrl: url,
       source: raw.source,
       atsProvider: (raw.source || "").toUpperCase(),
-      salaryINR: raw.salaryRange || "Undisclosed by Employer",
+      salaryINR: raw.salaryRange || "",
       experienceLevel: raw.employmentType || "Not Specified",
       tags: Array.isArray(raw.tags) ? raw.tags.slice(0, 6) : [],
       description: raw.description || "",
@@ -523,7 +535,7 @@ function Cockpit() {
         }
       }
     } catch {
-      // Fallback
+      // Tried again with the next refresh. An outage is explained at the top of the page.
     }
   };
 
@@ -577,8 +589,10 @@ function Cockpit() {
         setApplications(mapped);
         setApplicationsLoaded(true);
       }
+      setApplicationsError(!res.ok);
     } catch {
-      // Fallback
+      // What was loaded before stays visible.
+      setApplicationsError(true);
     }
   };
 
@@ -604,7 +618,7 @@ function Cockpit() {
         setUnreadCount(count);
       }
     } catch {
-      // Fallback
+      // Tried again with the next refresh. An outage is explained at the top of the page.
     }
   };
 
@@ -614,10 +628,12 @@ function Cockpit() {
       if (res.ok) {
         setNotifications((prev) => prev.map((n) => ({ ...n, readAt: new Date().toISOString() })));
         setUnreadCount(0);
+        return;
       }
     } catch {
-      // Fallback
+      // Told below.
     }
+    showToast("The notifications could not be marked as read. Please try again.", "error");
   };
 
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -755,7 +771,7 @@ function Cockpit() {
         })));
       }
     } catch {
-      // Fallback
+      // Tried again with the next refresh. An outage is explained at the top of the page.
     }
   };
 
@@ -771,13 +787,7 @@ function Cockpit() {
 
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      const tabParam = params.get("tab");
       const checkpointParam = params.get("checkpointId");
-      if (tabParam === "pipeline") {
-        setCurrentTab("pipeline");
-      } else if (tabParam === "reviews" || tabParam === "interventions") {
-        setCurrentTab("interventions");
-      }
       if (checkpointParam) {
         router.push(`/checkpoint/${checkpointParam}`);
       }
@@ -800,28 +810,6 @@ function Cockpit() {
       document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
-
-  // When directed to a paused step (via email intervention link), automatically open the Checkpoint Modal
-  useEffect(() => {
-    if (!directCheckpointId) return;
-
-    const found = applications.find((a) => a.id === directCheckpointId);
-    if (found) {
-      router.push(`/checkpoint/${directCheckpointId}`);
-      return;
-    }
-
-    // Fallback: fetch directly from API if not yet in state
-    fetch(`/api/v1/applications/${directCheckpointId}`)
-      .then((res) => res.json())
-      .then((json) => {
-        if (json?.data) {
-          router.push(`/checkpoint/${directCheckpointId}`);
-        }
-      })
-      .catch(() => {});
-  }, [directCheckpointId, applications]);
-
 
   // SSE Real-time Subscription with Auto-Reconnection
   useEffect(() => {
@@ -911,7 +899,7 @@ function Cockpit() {
                       ? {
                           ...app,
                           status: "RUNNING",
-                          step: "Verification accepted (RESUMED). Submitting to employer portal...",
+                          step: "Continuing from where it stopped",
                           reason: undefined,
                         }
                       : app
@@ -955,7 +943,7 @@ function Cockpit() {
           }
         };
       } catch {
-        // Fallback
+        // Tried again with the next refresh. An outage is explained at the top of the page.
       }
     };
 
@@ -1031,41 +1019,38 @@ function Cockpit() {
 
   // Polish / Tailor Resume with AI for a specific Job
   const handleTailorResumeForJob = async (job: JobOpening) => {
+    if (resumes.length === 0) {
+      showToast("Upload your resume first. The tailored version uses only what it says.", "error");
+      return;
+    }
     setTailorModal({
       job,
       isGenerating: true,
     });
 
     try {
-      const resumeContent = `${profile.firstName} ${profile.lastName}
-${profile.currentTitle} with ${profile.yearsOfExperience} years of experience in ${profile.city}.
-Current Company: ${profile.currentCompany}
-Skills: ${profile.skills.join(", ")}
-Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
-
       const res = await fetch("/api/v1/ai/tailor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          resumeText: resumeContent,
           jobDescription: `${job.title} at ${job.company}. ${job.description || ""}`,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data?.data?.tailoredResume) {
         setTailorModal({
           job,
           isGenerating: false,
           tailoredResumeText: data.data.tailoredResume,
         });
-        showToast(`✨ Resume polished and tailored for ${job.company}!`);
+        showToast(`A version of your resume for ${job.company} is ready.`);
       } else {
-        throw new Error(data.message || "Failed to generate tailored resume");
+        throw new Error(data.message || "The resume could not be tailored. Please try again.");
       }
     } catch (err: any) {
-      setTailorModal((prev) => (prev ? { ...prev, isGenerating: false } : null));
-      showToast(`Tailoring notice: ${err.message || "Error tailoring resume"}`, "error");
+      setTailorModal(null);
+      showToast(err.message || "The resume could not be tailored. Please try again.", "error");
     }
   };
 
@@ -1108,7 +1093,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       salaryINR: job.salaryINR,
       location: job.location,
       canonicalUrl: job.canonicalUrl || job.url,
-      step: `Connecting to ${job.company} official portal...`,
+      step: "Adding to the queue",
     };
 
     setApplications((prev) => [initialApp, ...prev.filter((a) => a.id !== tempId)]);
@@ -1167,7 +1152,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           )
         );
         router.push(`/checkpoint/${appId}`);
-        showToast(`⚠️ Verification required for ${job.company}`);
+        showToast(`${job.company} needs something from you to continue.`);
       } else {
         setApplications((prev) =>
           prev.map((a) =>
@@ -1176,7 +1161,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   ...a,
                   id: appId,
                   status: backendStatus === "QUEUED" ? "QUEUED" : "RUNNING",
-                  step: `Application queued for ${job.company} official portal`,
+                  step: "In the queue. It starts by itself.",
                 }
               : a
           )
@@ -1184,7 +1169,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         fetchPipelineStats();
         fetchBackendApplications();
         setQueuedJobAlert({ title: job.title, company: job.company, id: appId });
-        showToast(`🚀 Added to Queue: ${job.title} at ${job.company}. Playwright form filling active!`);
+        showToast(`Added to the queue: ${job.title} at ${job.company}.`);
       }
     } catch (err: any) {
       setApplications((prev) =>
@@ -1192,7 +1177,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           a.id === tempId ? { ...a, status: "FAILED", step: err.message || "Failed to apply" } : a
         )
       );
-      showToast(`Submission notice: ${err.message || "Error submitting application"}`, "error");
+      showToast(err.message || "The application could not be queued. Please try again.", "error");
     } finally {
       setIsApplying(false);
     }
@@ -1217,6 +1202,18 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     }
   };
 
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setIsNotificationsOpen(false);
+      setTailorModal(null);
+      setPasteModalOpen(false);
+      setSelectedJobForDetails(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, []);
+
   const toggleAllJobs = () => {
     setShowAllJobs(!showAllJobs);
     fetchLiveJobs(searchQuery, locationQuery, !showAllJobs);
@@ -1225,6 +1222,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
   const countOf = (status: TrackerStatus) => applications.filter((app) => app.status === status).length;
 
   const queueSize = applications.filter((app) => isInQueue(app.status)).length;
+  const waitingSize = applications.filter((app) => needsCandidate(app.status)).length;
+  const tabCounts: Partial<Record<Tab, number>> = { jobs: jobTotal, pipeline: queueSize, interventions: waitingSize };
 
   // Filtered applications for Pipeline tab
   const filteredApplications = applications.filter((app) => {
@@ -1236,7 +1235,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
     <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] flex flex-row selection:bg-[#0071E3]/20 selection:text-[#0071E3] font-sans antialiased">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[min(28rem,calc(100vw-2rem))] bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
+        <div role={toastTone === "error" ? "alert" : "status"} className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[min(28rem,calc(100vw-2rem))] bg-white border border-[#E5E7EB] text-[#1D1D1F] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom duration-200">
           {toastTone === "error" || toastMessage.startsWith("Not queued")
             ? <ShieldAlert className="w-4 h-4 text-[#FF9500] shrink-0" />
             : <CheckCircle2 className="w-4 h-4 text-[#34C759] shrink-0" />}
@@ -1254,7 +1253,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
       />
 
       {/* LEFT SIDEBAR */}
-      <aside className="w-64 bg-white border-r border-[#E5E7EB] flex flex-col justify-between p-4 select-none shrink-0 min-h-screen z-20">
+      <aside className="hidden lg:flex w-64 bg-white border-r border-[#E5E7EB] flex-col justify-between p-4 select-none shrink-0 sticky top-0 h-screen overflow-y-auto z-20">
         <div className="space-y-6">
           {/* Logo */}
           <div className="flex items-center gap-3 px-2 py-1">
@@ -1277,109 +1276,29 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           </div>
 
           {/* Navigation Links */}
-          <nav className="space-y-1 text-[13px] font-medium">
-            <button
-              onClick={() => setCurrentTab("dashboard")}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "dashboard"
-                  ? "bg-[#0071E3]/10 text-[#0071E3] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <BarChart3 className={`w-4 h-4 ${currentTab === "dashboard" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
-              <span>Dashboard</span>
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("jobs")}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "jobs"
-                  ? "bg-[#0071E3]/10 text-[#0071E3] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <Target className={`w-4 h-4 ${currentTab === "jobs" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
-                <span>Job Openings</span>
-              </div>
-              {jobTotal > 0 && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB] font-medium">
-                  {jobTotal.toLocaleString()}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("loops")}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "loops"
-                  ? "bg-[#0071E3]/10 text-[#0071E3] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <Activity className={`w-4 h-4 ${currentTab === "loops" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
-                <span>Search Loops</span>
-              </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#6E6E73] border border-[#E5E7EB]">
-                Campaigns
-              </span>
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("pipeline")}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "pipeline"
-                  ? "bg-[#0071E3]/10 text-[#0071E3] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <Layers className={`w-4 h-4 ${currentTab === "pipeline" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
-                <span>Application Queue</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {queueSize > 0 && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#F5F5F7] text-[#1D1D1F] border border-[#E5E7EB] font-semibold">
-                    {queueSize}
-                  </span>
-                )}
-                {applications.some((a) => a.status === "RUNNING") && (
-                  <span className="w-2 h-2 rounded-full bg-[#0071E3] animate-pulse" />
-                )}
-              </div>
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("interventions")}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "interventions" || currentTab === "reviews"
-                  ? "bg-[#FF9500]/15 text-[#C97700] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <ShieldAlert className={`w-4 h-4 ${currentTab === "interventions" || currentTab === "reviews" ? "text-[#FF9500]" : "text-[#FF9500]/80"}`} />
-                <span>Interventions</span>
-              </div>
-              {applications.filter((a) => needsCandidate(a.status)).length > 0 && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#FF9500]/15 text-[#C97700] border border-[#FF9500]/30 font-bold animate-pulse">
-                  {applications.filter((a) => needsCandidate(a.status)).length} Action{applications.filter((a) => needsCandidate(a.status)).length > 1 ? "s" : ""}
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setCurrentTab("profile")}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
-                currentTab === "profile"
-                  ? "bg-[#0071E3]/10 text-[#0071E3] font-semibold"
-                  : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
-              }`}
-            >
-              <User className={`w-4 h-4 ${currentTab === "profile" ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
-              <span>Profile Vault</span>
-            </button>
+          <nav aria-label="Main" className="space-y-1 text-[13px] font-medium">
+            {TABS.map(({ id, label, icon: Icon }) => {
+              const active = currentTab === id;
+              const attention = id === "interventions";
+              return (
+                <button
+                  key={id}
+                  onClick={() => setCurrentTab(id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-full transition cursor-pointer text-left ${
+                    active ? `${attention ? "bg-[#FF9500]/15 text-[#9A5B00]" : "bg-[#0071E3]/10 text-[#0071E3]"} font-semibold` : "text-[#1D1D1F] hover:bg-[#F5F5F7]"
+                  }`}
+                >
+                  <Icon aria-hidden className={`w-4 h-4 ${attention ? "text-[#FF9500]" : active ? "text-[#0071E3]" : "text-[#6E6E73]"}`} />
+                  <span className="flex-1">{label}</span>
+                  {tabCounts[id] ? (
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border font-semibold ${attention ? "bg-[#FF9500]/15 text-[#9A5B00] border-[#FF9500]/30" : "bg-[#F5F5F7] text-[#6E6E73] border-[#E5E7EB]"}`}>
+                      {tabCounts[id].toLocaleString()}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
           </nav>
         </div>
 
@@ -1394,7 +1313,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                   Parsing
                 </span>
               ) : (
-                <span className="text-[10px] text-[#248A3D] font-mono font-medium">Ready</span>
+                resumes.length > 0 && <span className="text-[10px] text-[#248A3D] font-mono font-medium">Ready</span>
               )}
             </div>
             <div className="flex items-center gap-2">
@@ -1422,6 +1341,24 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         </div>
       </aside>
 
+      {/* The same navigation for small screens */}
+      <nav aria-label="Main" className="lg:hidden fixed inset-x-0 bottom-0 z-40 flex border-t border-[#E5E7EB] bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+        {TABS.map(({ id, short, icon: Icon }) => (
+          <button
+            key={id}
+            onClick={() => setCurrentTab(id)}
+            aria-current={currentTab === id ? "page" : undefined}
+            className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer ${currentTab === id ? "text-[#0071E3]" : "text-[#6E6E73]"}`}
+          >
+            <Icon className="h-5 w-5" aria-hidden />
+            {short}
+            {id === "interventions" && waitingSize > 0 && (
+              <span className="absolute left-1/2 top-1 ml-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#C2410C] px-1 text-[10px] font-bold text-white">{waitingSize}</span>
+            )}
+          </button>
+        ))}
+      </nav>
+
       {/* MAIN CONTENT AREA */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
         <ServerStatus
@@ -1437,10 +1374,11 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
           }}
         />
         {/* TOP HEADER */}
-        <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#E5E7EB] bg-white/80 px-6 backdrop-blur-xl">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#E5E7EB] bg-white/80 px-4 sm:px-6 backdrop-blur-xl">
+          <span className="text-sm font-bold sm:hidden">JobPilot</span>
+          <div className="hidden sm:flex items-center gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-[#6E6E73] font-medium">ATS Feed:</span>
+              <span className="text-xs text-[#6E6E73] font-medium">Live:</span>
               <div className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-mono text-[#248A3D] bg-[#34C759]/10 border border-[#34C759]/25 font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#34C759] animate-pulse" />
                 <span>{(openingTotal ?? jobTotal).toLocaleString()} open jobs</span>
@@ -1464,12 +1402,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               {isParsing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Parsing CV...</span>
+                  <span>Reading...</span>
                 </>
               ) : (
                 <>
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Upload & Parse CV</span>
+                  <span className="sm:hidden">Resume</span>
+                  <span className="hidden sm:inline">Upload & Parse CV</span>
                 </>
               )}
             </button>
@@ -1488,17 +1427,19 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                 onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
                 className="relative p-2.5 rounded-full bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] border border-[#E5E7EB] shadow-sm transition cursor-pointer"
                 title="Notifications"
+                aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
+                aria-expanded={isNotificationsOpen}
               >
                 <Bell className="w-4 h-4 text-[#6E6E73]" />
                 {unreadCount > 0 && (
                   <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#D93025] text-white font-mono text-[9px] flex items-center justify-center font-bold">
-                    {unreadCount}
+                    {unreadCount > 9 ? "9+" : unreadCount}
                   </span>
                 )}
               </button>
 
               {isNotificationsOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl p-4 z-50 text-xs space-y-2 text-[#1D1D1F]">
+                <div className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 mt-2 sm:w-80 bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl p-4 z-50 text-xs space-y-2 text-[#1D1D1F]">
                   <div className="flex items-center justify-between pb-2 border-b border-[#E5E7EB]">
                     <span className="font-semibold text-[#1D1D1F]">Notifications</span>
                     <button
@@ -1513,7 +1454,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <p className="text-[11px] text-[#6E6E73] text-center py-4">No notifications yet.</p>
                     ) : (
                       notifications.map((n) => (
-                        <div
+                        <button
+                          type="button"
                           key={n.id}
                           onClick={() => {
                             if (!n.readAt) {
@@ -1524,11 +1466,9 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                               setUnreadCount((prev) => Math.max(0, prev - 1));
                             }
                             setIsNotificationsOpen(false);
-                            if (n.applicationId) {
-                              router.push(`/checkpoint/${n.applicationId}`);
-                            }
+                            if (n.applicationId) router.push(`/checkpoint/${n.applicationId}`);
                           }}
-                          className={`p-3 rounded-xl transition cursor-pointer hover:bg-[#F5F5F7] ${
+                          className={`block w-full text-left p-3 rounded-xl transition cursor-pointer hover:bg-[#F5F5F7] ${
                             n.readAt
                               ? "bg-transparent text-[#6E6E73]"
                               : "bg-[#0071E3]/5 text-[#1D1D1F] border border-[#0071E3]/20 shadow-none"
@@ -1545,10 +1485,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                           </div>
                           {n.applicationId && (
                             <div className="mt-2 text-xs text-[#0071E3] font-semibold flex items-center gap-1">
-                              <span>Open Checkpoint & Resume Pipeline ↗</span>
+                              <span>Open application</span>
                             </div>
                           )}
-                        </div>
+                        </button>
                       ))
                     )}
                   </div>
@@ -1558,7 +1498,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
 
             <button
               onClick={() => setCurrentTab("pipeline")}
-              className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F5F7] hover:bg-[#E5E7EB] border border-[#E5E7EB] text-xs font-mono text-[#1D1D1F] transition cursor-pointer shadow-sm"
+              className="hidden sm:flex items-center gap-2 px-4 py-2 rounded-full bg-[#F5F5F7] hover:bg-[#E5E7EB] border border-[#E5E7EB] text-xs font-mono text-[#1D1D1F] transition cursor-pointer shadow-sm"
               title="Open Application Queue"
             >
               <Layers className="w-3.5 h-3.5 text-[#0071E3]" />
@@ -1574,7 +1514,13 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
         </header>
 
         {/* BODY CONTENT */}
-        <main className="flex-1 p-6 pb-28 space-y-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-28 space-y-6 max-w-7xl w-full mx-auto">
+          {applicationsError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D93025]/25 bg-white px-4 py-3 text-xs">
+              <span>{applicationsLoaded ? "Your applications could not be refreshed. What you see may be out of date." : "Your applications could not be loaded."}</span>
+              <button onClick={() => void fetchBackendApplications()} className="cursor-pointer font-semibold text-[#0071E3] hover:underline">Try again</button>
+            </div>
+          )}
           {/* APPLICATION QUEUED BANNER */}
           {queuedJobAlert && (
             <div className="bg-white border border-[#34C759]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-[0_2px_8px_rgba(0,0,0,0.04)] animate-in fade-in duration-200">
@@ -1587,7 +1533,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     Added to Application Queue: <span className="text-[#0071E3]">{queuedJobAlert.title}</span> at <span className="text-[#0071E3]">{queuedJobAlert.company}</span>
                   </p>
                   <p className="text-[#6E6E73] text-xs mt-0.5">
-                    Automated Playwright form filling active • Rate-limit pacing: 4s delay per company
+                    JobPilot fills in the form on the employer&apos;s site and tells you here when it needs you.
                   </p>
                 </div>
               </div>
@@ -1611,52 +1557,6 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
               </div>
             </div>
           )}
-          {/* CANDIDATE MATCH ALERT BANNER */}
-          {aiMatchBanner?.visible && (
-            <div className="bg-white border border-[#0071E3]/25 rounded-2xl p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-in fade-in duration-200">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#0071E3]/10 border border-[#0071E3]/20 flex items-center justify-center shrink-0 mt-0.5 text-[#0071E3]">
-                  <Target className="w-5 h-5 text-[#0071E3]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-[#1D1D1F] text-sm">
-                      Candidate Profile Matched to Verified Openings
-                    </span>
-                    <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20 font-semibold">
-                      {aiMatchBanner.skillsCount} Skills Aligned
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                    Matched <strong className="text-[#1D1D1F]">{aiMatchBanner.matchesCount} relevant openings</strong> for{" "}
-                    <span className="text-[#0071E3] font-semibold">{aiMatchBanner.title}</span>.
-                    {aiMatchBanner.topJob && (
-                      <span className="block sm:inline sm:ml-1 text-[#6E6E73]">
-                        Top match: <span className="text-[#0071E3] font-medium">{aiMatchBanner.topJob}</span>
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => setCurrentTab("jobs")}
-                  className="bg-[#0071E3] hover:bg-[#2997FF] text-white text-xs font-semibold px-4 py-2 rounded-full transition cursor-pointer flex items-center gap-1.5 shadow-none"
-                >
-                  <span>Browse Matched Openings</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setAiMatchBanner(null)}
-                  className="text-[#6E6E73] hover:text-[#1D1D1F] p-1.5 rounded-full hover:bg-[#F5F5F7] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* TAB 1: DASHBOARD */}
           {currentTab === "dashboard" && (
             <div className="space-y-6">
@@ -1675,7 +1575,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         </span>
                       </div>
                       <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
-                        Playwright automation requires your confirmation for security challenges, CAPTCHAs, or screening answers to continue the pipeline.
+                        These applications wait for you: a sign-in, a security check, a question only you can answer, or your approval.
                       </p>
                     </div>
                   </div>
@@ -1727,7 +1627,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     </div>
 
                     <h2 className="text-2xl sm:text-3xl font-semibold text-[#1D1D1F] tracking-tight">
-                      Candidate Sourcing & Automatic ATS Pipeline
+                      Start with your resume
                     </h2>
                     <p className="text-sm text-[#6E6E73] leading-relaxed max-w-xl">
                       Upload your resume in PDF, DOCX, or TXT. Automatically extracts candidate skills, experience, and education, synchronizing with your profile vault for automated ATS application submission across Greenhouse, Lever, Ashby, and Workday.
@@ -1931,7 +1831,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                                   </span>
                                 )}
                               </div>
-                              {job.salaryINR && job.salaryINR !== "Undisclosed by Employer" && (
+                              {job.salaryINR && (
                                 <span className="text-[10px] text-[#6E6E73] block font-normal mt-0.5">
                                   {job.salaryINR}
                                 </span>
@@ -2001,8 +1901,8 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <div className="relative">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-full sm:w-auto">
                       <Search className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
                       <input
                         type="text"
@@ -2014,10 +1914,10 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                             fetchLiveJobs();
                           }
                         }}
-                        className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-60 sm:w-72 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
+                        className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-full sm:w-72 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
-                    <div className="relative">
+                    <div className="relative min-w-0 flex-1 sm:flex-none">
                       <MapPin className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
                       <input
                         type="text"
@@ -2028,7 +1928,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         onKeyDown={(e) => {
                           if (e.key === "Enter") fetchLiveJobs();
                         }}
-                        className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-44 sm:w-52 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
+                        className="pl-9 pr-3.5 py-2 text-xs bg-white border border-[#E5E7EB] rounded-full text-[#1D1D1F] placeholder-[#6E6E73] w-full sm:w-52 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15 transition"
                       />
                     </div>
                     <button
@@ -2140,7 +2040,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                         </span>
                         <span>•</span>
                         <span>{job.location}</span>
-                        {job.salaryINR && job.salaryINR !== "Undisclosed by Employer" && (
+                        {job.salaryINR && (
                           <>
                             <span>•</span>
                             <span className="font-mono text-[#1D1D1F] font-semibold">{job.salaryINR}</span>
@@ -2164,7 +2064,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
                       <button
                         onClick={() => setSelectedJobForDetails(job)}
                         className="text-xs bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] font-medium px-3.5 py-2 rounded-full border border-[#E5E7EB] transition flex items-center gap-1.5 cursor-pointer"
@@ -2230,7 +2130,7 @@ Portfolio: ${profile.portfolio} | GitHub: ${profile.github}`;
                       <span>Application Queue & Automation Status</span>
                     </h2>
                     <p className="text-xs text-[#6E6E73] mt-0.5">
-                      Tracks real submissions, Playwright automated ATS form filling, and human verification checkpoints.
+                      Every application, from the queue to the employer&apos;s confirmation.
                     </p>
                   </div>
 
@@ -2426,7 +2326,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                         Candidate Profile & Autofill Vault
                       </h2>
                       <p className="text-xs text-[#6E6E73] mt-0.5">
-                        Permanent credentials vault synced to PostgreSQL. Directly mapped to Greenhouse, Lever, Ashby, Workday, and custom ATS portals.
+                        Your details as JobPilot enters them in application forms. Keep them complete, so that fewer applications have to stop and ask.
                       </p>
                     </div>
                   </div>
@@ -3110,7 +3010,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
           )}
 
           {/* TAB 6: HUMAN INTERVENTIONS HUB */}
-          {(currentTab === "reviews" || currentTab === "interventions") && (
+          {(currentTab === "interventions") && (
             <InterventionsHub
               applications={applications}
               onRefresh={fetchBackendApplications}
@@ -3122,7 +3022,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
 
       {/* MODAL: RESUME TAILOR / POLISH */}
       {tailorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
           <div className="w-full max-w-2xl bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl p-6 space-y-4 text-xs animate-in zoom-in-95 duration-150 text-[#1D1D1F]">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E7EB]">
               <div className="flex items-center gap-2.5">
@@ -3159,7 +3059,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
             ) : (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#1D1D1F]">Tailored Resume Highlights:</span>
+                  <span className="font-semibold text-[#1D1D1F]">Your resume, reworded for this job</span>
                   <button
                     onClick={() => {
                       if (tailorModal.tailoredResumeText) {
@@ -3177,6 +3077,9 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                 <pre className="w-full max-h-80 overflow-y-auto bg-[#F5F5F7] border border-[#E5E7EB] rounded-xl p-4 text-[#1D1D1F] font-mono text-[11px] whitespace-pre-wrap leading-relaxed">
                   {tailorModal.tailoredResumeText}
                 </pre>
+                <p className="text-[11px] leading-relaxed text-[#6E6E73]">
+                  Check it before you use it. Applications attach the file you uploaded. To send this version instead, save it as a PDF or DOCX file and upload that.
+                </p>
               </div>
             )}
 
@@ -3196,7 +3099,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                 className="bg-[#0071E3] hover:bg-[#2997FF] text-white font-semibold px-5 py-2.5 rounded-full flex items-center gap-1.5 transition cursor-pointer shadow-none disabled:opacity-50"
               >
                 <Zap className="w-3.5 h-3.5" />
-                <span>Apply with Tailored Resume</span>
+                <span>Apply with my uploaded resume</span>
               </button>
             </div>
           </div>
@@ -3205,7 +3108,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
 
       {/* MODAL: PASTE RESUME TEXT */}
       {pasteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
           <div className="w-full max-w-xl bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl p-6 space-y-4 text-xs animate-in zoom-in-95 duration-150 text-[#1D1D1F]">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E7EB]">
               <div>
@@ -3264,7 +3167,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
 
       {/* MODAL: JOB DETAILS DRAWER / MODAL */}
       {selectedJobForDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-in fade-in duration-150">
           <div className="w-full max-w-2xl max-h-[88vh] bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-xs animate-in zoom-in-95 duration-150 text-[#1D1D1F]">
             {/* Header */}
             <div className="p-6 pb-4 border-b border-[#E5E7EB] bg-white space-y-3">
@@ -3311,7 +3214,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
                     <MapPin className="w-3.5 h-3.5 text-[#6E6E73]" />
                     {selectedJobForDetails.location}
                   </span>
-                  {selectedJobForDetails.salaryINR && selectedJobForDetails.salaryINR !== "Undisclosed by Employer" && (
+                  {selectedJobForDetails.salaryINR && (
                     <>
                       <span>•</span>
                       <span className="font-mono text-[#1D1D1F] font-semibold text-xs">
@@ -3393,7 +3296,7 @@ Only open jobs that fit your profile can be queued. Choose one in Job Openings a
               <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E7EB] flex items-center gap-3 text-[11px] text-[#6E6E73]">
                 <ShieldCheck className="w-5 h-5 text-[#248A3D] shrink-0" />
                 <span>
-                  Anti-bot adaptive automation with Playwright DOM filling. If any security challenge, CAPTCHA, or employer 2FA is triggered, you will receive an instant email alert and checkpoint resolution prompt.
+                  JobPilot fills in the form on the employer&apos;s site. If the site asks for a sign-in, a code or a security check, the application waits for you and you get an email.
                 </span>
               </div>
             </div>

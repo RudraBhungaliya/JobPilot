@@ -15,8 +15,9 @@ class CompanyRepository {
         });
     }
 
-    async findAll(){
+    async findByUser(userId: string){
         return prisma.company.findMany({
+            where : { userId },
             orderBy : {
                 name : "asc",
             }

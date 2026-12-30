@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { expensiveLimit } from "../../middleware/rate-limit.middleware.js";
+import { expensiveLimit, searchLimit } from "../../middleware/rate-limit.middleware.js";
 import authMiddlewares, { optionalAuthMiddleware } from "../auth/auth.middleware.js";
 import jobController from "./job.controller.js";
 
@@ -10,6 +10,7 @@ const router = Router();
 router.get(
     "/live",
     optionalAuthMiddleware,
+    searchLimit,
     jobController.liveJobs.bind(jobController)
 );
 router.get("/sources", authMiddlewares, jobController.sourceStatus.bind(jobController));

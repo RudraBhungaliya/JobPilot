@@ -1,5 +1,6 @@
 import { prisma } from "@jobpilot/database";
 
+import logger from "../../core/logger/logger.js";
 import type { EnqueueAgentRunInput, QueueJob } from "./queue.types.js";
 
 function toQueueJob(row: {
@@ -54,12 +55,14 @@ class QueueService {
         return rows.map(toQueueJob);
     }
 
-    async reclaimStaleRunningJobs(maxAgeMs = 5 * 60 * 1000): Promise<number> {
+    /** `active` are the runs of this process. They can take longer than that, and are not stale. */
+    async reclaimStaleRunningJobs(maxAgeMs = 5 * 60 * 1000, active: string[] = []): Promise<number> {
         try {
             const staleThreshold = new Date(Date.now() - maxAgeMs);
             const staleRows = await prisma.queueJob.findMany({
                 where: {
                     status: "RUNNING",
+                    id: { notIn: active },
                     OR: [
                         { startedAt: null },
                         { startedAt: { lt: staleThreshold } },
@@ -80,7 +83,8 @@ class QueueService {
                 }
             }
             return reclaimed;
-        } catch {
+        } catch (err) {
+            logger.warn({ err }, "Stale agent runs could not be released");
             return 0;
         }
     }

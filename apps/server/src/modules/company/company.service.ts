@@ -13,8 +13,8 @@ class CompanyService {
         return companyRepository.create(userId, data);
     }
 
-    async getCompanies() {
-        return companyRepository.findAll();
+    async getCompanies(userId: string) {
+        return companyRepository.findByUser(userId);
     }
 
     async getCompany(id: string) {

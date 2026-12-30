@@ -5,7 +5,8 @@ import compression from "compression";
 import cookieParser from "cookie-parser";
 
 import routes from "./routes/index.js";
-import errorMiddleware from "./middleware/error.middleware.js";
+import errorMiddleware, { notFoundMiddleware } from "./middleware/error.middleware.js";
+import requestLogger from "./middleware/logger.middleware.js";
 import { requireDatabase } from "./middleware/database.middleware.js";
 import { authRoutes } from "./modules/auth/index.js";
 import jobRoutes from "./modules/job/index.js";
@@ -38,6 +39,7 @@ if (process.env.NODE_ENV !== "test") {
 const app = express();
 // The web app and a reverse proxy on this machine pass on the address of the visitor.
 app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
+if (process.env.NODE_ENV !== "test") app.use(requestLogger);
 
 const corsOrigins = getEnv().CORS_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean)
     ?? ["http://localhost:3000"];
@@ -85,6 +87,7 @@ app.get("/", (req, res) => {
     });
 });
 
+app.use(notFoundMiddleware);
 app.use(errorMiddleware);
 
 export default app;

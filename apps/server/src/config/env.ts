@@ -172,7 +172,7 @@ const EnvSchema = z.object({
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
 
-  GEMINI_MODEL: z.string().default("gemini-1.5-flash"),
+  GEMINI_MODEL: z.string().default("gemini-3.5-flash"),
   OPENAI_MODEL: z.string().default("gpt-4o-mini"),
 
   JWT_ACCESS_SECRET: z.string().optional(),

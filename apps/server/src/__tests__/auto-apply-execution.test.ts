@@ -106,7 +106,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
     await t.test("3. Duplicate prevention: stops re-application if already APPLIED or SUBMITTED", async () => {
         const origFindUnique = (prisma as any).application.findUnique;
         const origFindFirst = (prisma as any).application.findFirst;
-        const origMarkCompleted = applicationQueueService.markCompleted;
+        const origUpdate = (prisma as any).applicationQueue.update;
 
         let completedCalled = false;
 
@@ -126,9 +126,9 @@ test("Auto-Apply Execution Module Suite", async (t) => {
             user: { profile: { firstName: "A", lastName: "B", email: "a@b.com", phone: "123", educations: [{}], experiences: [{}] } },
         });
 
-        applicationQueueService.markCompleted = async (id: string, meta: any) => {
-            completedCalled = true;
-            return { id, status: "COMPLETED", metadata: meta } as any;
+        (prisma as any).applicationQueue.update = async ({ where, data }: any) => {
+            completedCalled = where.id === "qjob-dup-1" && data.status === "COMPLETED";
+            return { ...where, ...data };
         };
 
         try {
@@ -143,7 +143,7 @@ test("Auto-Apply Execution Module Suite", async (t) => {
         } finally {
             (prisma as any).application.findUnique = origFindUnique;
             (prisma as any).application.findFirst = origFindFirst;
-            applicationQueueService.markCompleted = origMarkCompleted;
+            (prisma as any).applicationQueue.update = origUpdate;
         }
     });
 

@@ -16,6 +16,8 @@
     "start:web": "pnpm --filter @jobpilot/web start",
     "start:all": "pnpm --parallel --filter @jobpilot/server --filter @jobpilot/web start",
     "test": "pnpm --filter @jobpilot/server test",
+    "typecheck": "pnpm --filter @jobpilot/server exec tsc --noEmit && pnpm --filter @jobpilot/web exec tsc --noEmit",
+    "lint": "pnpm --filter @jobpilot/web lint",
     "db:push": "pnpm --filter @jobpilot/database exec prisma db push",
     "db:generate": "pnpm --filter @jobpilot/database exec prisma generate",
     "db:migrate:deploy": "pnpm --filter @jobpilot/database migrate:deploy"

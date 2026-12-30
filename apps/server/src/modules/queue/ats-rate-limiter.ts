@@ -1,3 +1,4 @@
+import logger from "../../core/logger/logger.js";
 export interface RateLimitConfig {
     maxPerMinute: number;
     maxPerHour: number;
@@ -42,7 +43,7 @@ class AtsRateLimiter {
         if (pastMinuteCount >= config.maxPerMinute) {
             const oldestInMinute = timestamps.filter((t) => now - t < 60 * 1000)[0];
             const waitMs = 60 * 1000 - (now - oldestInMinute) + 500;
-            console.log(`[RateLimiter] ⏳ Throttling ${key}: waiting ${waitMs}ms to respect ATS rate limits.`);
+            logger.info("Waiting to respect the rate limit", { key, waitMs });
             await new Promise((resolve) => setTimeout(resolve, waitMs));
         }
 

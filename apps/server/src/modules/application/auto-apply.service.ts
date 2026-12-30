@@ -4,14 +4,14 @@ import { describeProof, isProof, type SubmissionProof } from "./submission-proof
 import type { ApplicationStatus } from "@jobpilot/database";
 import ApplicationStateMachine from "./application-state-machine.js";
 import applicationQueueService from "../queue/application-queue.service.js";
-import jobGate, { CLOSED_STATUSES, JobNotEligibleError } from "../matching/job-gate.service.js";
+import jobGate, { CLOSED_STATUSES, JobNotEligibleError, SENT_STATUSES } from "../matching/job-gate.service.js";
 import jobLiveness from "../sources/job-liveness.service.js";
 import atsRateLimiter from "../queue/ats-rate-limiter.js";
 import auditService from "../audit/audit.service.js";
 import notificationService from "../notification/notification.service.js";
 import humanActionService from "../human-action/human-action.service.js";
 import applyAdapterRegistry from "./adapters/apply-adapter.registry.js";
-import { findUploadedResume } from "../resume/uploaded-resume.js";
+import { findUploadedResume, isUploadedResume } from "../resume/uploaded-resume.js";
 import candidateService from "../agent/candidate/candidate.service.js";
 import type { CandidateContext } from "../agent/candidate/candidate.types.js";
 import type { StopKind } from "../agent/tools/form.tool.js";
@@ -76,7 +76,7 @@ export class AutoApplyService {
                 const { updateProfileSchema } = await import("../profile/profile.validators.js");
                 await profileRepository.update(userId, updateProfileSchema.parse(input.profileData));
             } catch (err) {
-                console.warn("[AutoApplyService] Failed to auto-save inline profileData:", err);
+                logger.warn("Profile details could not be saved", { userId, err });
             }
         }
 
@@ -138,7 +138,8 @@ export class AutoApplyService {
 
         // If job not yet persisted in PostgreSQL for this user, auto-persist from live discoveredJob payload
         if ((!job || job.userId !== userId) && input.discoveredJob) {
-            const companyName = (input.discoveredJob.company || "Enterprise").trim();
+            const companyName = input.discoveredJob.company?.trim();
+            if (!companyName || !input.discoveredJob.title?.trim()) throw new Error("The title and the employer of the job are required.");
             const company = await prisma.company.upsert({
                 where: {
                     userId_name: {
@@ -182,7 +183,7 @@ export class AutoApplyService {
                         userId,
                         companyId: company.id,
                         title: input.discoveredJob.title,
-                        location: input.discoveredJob.location || "Remote",
+                        location: stored?.location || input.discoveredJob.location || "Location not stated",
                         url: jobUrl,
                         status: "SAVED",
                         atsProvider: stored?.source ?? (input.discoveredJob.atsProvider || undefined),
@@ -351,7 +352,7 @@ export class AutoApplyService {
             });
 
             if (!fullApp || !fullApp.job) {
-                console.warn(`[AutoApplyService] Application #${queueJob.applicationId} or associated Job not found.`);
+                logger.warn("Queued application or its job is gone", { applicationId: queueJob.applicationId });
                 await applicationQueueService.markFailed(queueJobId, "Application or Job opening not found", false);
                 return false;
             }
@@ -368,13 +369,23 @@ export class AutoApplyService {
             if (CLOSED_STATUSES.includes(fullApp.status)) return await this.cancel(queueJobId);
 
             // 2. Duplicate prevention & prior submission check
-            if (["APPLIED", "SUBMITTED", "INTERVIEW", "ACCEPTED"].includes(fullApp.status)) {
-                console.log(`[AutoApplyService] Application #${fullApp.id} is already ${fullApp.status}.`);
-                await applicationQueueService.markCompleted(queueJobId, {
-                    status: fullApp.status,
-                    reason: "Application already submitted",
+            if (SENT_STATUSES.includes(fullApp.status)) {
+                // Only the queue entry is behind. The application keeps its status, which may be past "applied".
+                await prisma.applicationQueue.update({
+                    where: { id: queueJobId },
+                    data: { status: "COMPLETED", completedAt: new Date(), lockedAt: null, lockedBy: null, lastError: null },
                 });
                 return true;
+            }
+
+            // Saved applications can point to a resume that never had a file, or whose file is gone.
+            if (!isUploadedResume(fullApp.resume)) {
+                const uploaded = await findUploadedResume(queueJob.userId);
+                if (uploaded) {
+                    await prisma.application.update({ where: { id: fullApp.id }, data: { resumeId: uploaded.id } });
+                    fullApp.resumeId = uploaded.id;
+                    fullApp.resume = uploaded;
+                }
             }
 
             const existingSubmittedApp = await prisma.application.findFirst({
@@ -387,7 +398,7 @@ export class AutoApplyService {
             });
 
             if (existingSubmittedApp) {
-                console.log(`[AutoApplyService] Duplicate application prevented for user ${queueJob.userId} and job ${jobOpening.id}.`);
+                logger.info("Duplicate application prevented", { applicationId: fullApp.id, jobId: jobOpening.id });
                 await ApplicationStateMachine.transition({
                     applicationId: fullApp.id,
                     newStatus: "FAILED",
@@ -452,7 +463,7 @@ export class AutoApplyService {
             if (!fullApp.resume) missingCritical.push("Resume Document");
 
             if (missingCritical.length > 0) {
-                console.log(`[AutoApplyService] Missing critical profile fields for App #${fullApp.id}: ${missingCritical.join(", ")}`);
+                logger.info("Application needs more of the profile", { applicationId: fullApp.id, missing: missingCritical });
                 const questions = missingCritical.map((label) => ({
                     selector: `missing-field-${label.toLowerCase().replace(/\s+/g, "-")}`,
                     label,
@@ -493,29 +504,39 @@ export class AutoApplyService {
             const isApproved = actions ? (answers: Record<string, string>) => isSubmissionApproved(actions, fingerprintOf(answers)) : undefined;
 
             // 5. STEP 1: TAILORING (Skip if already resumed/tailored)
-            let tailoredResult: { confidence?: "HIGH" | "MEDIUM" | "LOW" } = { confidence: "HIGH" };
+            const notes = (fullApp.tailoringNotes ?? {}) as { instruction?: string; confidence?: string; resumeId?: string | null };
+            let tailored = Boolean(notes.confidence) && notes.resumeId === fullApp.resumeId;
             if (fullApp.status !== "RESUMED") {
                 await ApplicationStateMachine.transition({
                     applicationId: fullApp.id,
                     newStatus: "TAILORING",
-                    reason: "Aligning candidate profile parameters and tailoring responses via Gemini engine.",
+                    reason: "Comparing your resume with the job description.",
                     actor: "QUEUE_WORKER",
                 });
 
-                const { tailoringService } = await import("../ai/tailoring.service.js");
-                tailoredResult = await tailoringService.tailorForJob({
-                    userId: queueJob.userId,
-                    jobId: jobOpening.id,
-                    resumeId: fullApp.resumeId,
-                    jobTitle: jobOpening.title,
-                    companyName,
-                    jobDescription: jobOpening.description || jobOpening.title,
-                }).catch((tailorErr) => {
-                    console.warn("[AutoApplyService] Tailoring step notice:", tailorErr.message);
-                    return { confidence: "MEDIUM" as const };
-                });
-            } else if (fullApp.tailoringNotes && typeof fullApp.tailoringNotes === "object") {
-                tailoredResult = fullApp.tailoringNotes as any;
+                // Kept with the application, so that another attempt does not pay for it again.
+                if (!tailored) {
+                    const { tailoringService } = await import("../ai/tailoring.service.js");
+                    try {
+                        const result = await tailoringService.tailorForJob({
+                            userId: queueJob.userId,
+                            jobId: jobOpening.id,
+                            resumeId: fullApp.resumeId,
+                            jobTitle: jobOpening.title,
+                            companyName,
+                            jobDescription: jobOpening.description || jobOpening.title,
+                            instruction: notes.instruction,
+                        });
+                        await prisma.application.update({
+                            where: { id: fullApp.id },
+                            data: { tailoringNotes: { ...(notes.instruction && { instruction: notes.instruction }), ...result, resumeId: fullApp.resumeId } },
+                        });
+                        tailored = true;
+                    } catch (error) {
+                        // Helpful, but an application does not depend on it.
+                        logger.warn("Application continues without tailoring", { applicationId: fullApp.id, err: error });
+                    }
+                }
             }
 
             // 6. Transition to READY_TO_SUBMIT (if not already resumed)
@@ -523,13 +544,12 @@ export class AutoApplyService {
                 await ApplicationStateMachine.transition({
                     applicationId: fullApp.id,
                     newStatus: "READY_TO_SUBMIT",
-                    reason: "Profile tailoring completed and verified. Ready for submission.",
+                    reason: tailored ? "Tailored to the job description. Ready to fill in the form." : "Ready to fill in the form with your profile and resume.",
                     actor: "QUEUE_WORKER",
                 });
             }
 
             // 7. Rate Limit Pacing
-            console.log(`[AutoApplyService] Waiting for rate limiter slot on provider: ${atsProvider}`);
             await atsRateLimiter.waitForSlot(atsProvider);
 
             // Preparing takes time, and the candidate may have withdrawn meanwhile.
@@ -541,7 +561,7 @@ export class AutoApplyService {
                 applicationId: fullApp.id,
                 newStatus: "SUBMITTING",
                 reason: `Connecting to ${companyName} ATS endpoint (${jobUrl}) for official submission.`,
-                metadata: { confidence: tailoredResult.confidence, atsProvider },
+                metadata: { tailored, atsProvider },
                 actor: "QUEUE_WORKER",
             });
 
@@ -586,7 +606,7 @@ export class AutoApplyService {
                 resumeId: fullApp.resumeId,
                 resumeFilePath: fullApp.resume?.fileUrl,
                 resumeOriginalName: fullApp.resume?.originalName || "resume.pdf",
-                coverLetter: fullApp.coverLetterText ?? undefined,
+                coverLetter: () => this.writeCoverLetter(fullApp, companyName, notes.instruction),
                 candidateProfile: candidateContext || profile,
                 isApproved,
             });
@@ -616,6 +636,32 @@ export class AutoApplyService {
             return await this.pause(queueJobId, application, attempted ? "unconfirmed" : "error", message);
         } finally {
             clearInterval(heartbeat);
+        }
+    }
+
+    /** Based only on the resume, and written once, so that an approved letter does not change. */
+    private async writeCoverLetter(application: any, companyName: string, instruction?: string): Promise<string | null> {
+        const saved = await prisma.application.findUnique({ where: { id: application.id }, select: { coverLetterText: true } });
+        if (saved?.coverLetterText) return saved.coverLetterText;
+        const { job, resume, user } = application;
+        if (!resume?.extractedText?.trim() || !job.description?.trim()) return null;
+        const { default: providerFactory } = await import("../../core/llm/provider.factory.js");
+        if (!providerFactory.getProvider().isConfigured()) return null;
+        try {
+            const { default: coverLetterService } = await import("../ai/coverLetter.service.js");
+            const { coverLetter } = await coverLetterService.generate({
+                companyName,
+                jobTitle: job.title,
+                jobDescription: job.description,
+                resumeText: resume.extractedText,
+                candidateName: [user?.profile?.firstName, user?.profile?.lastName].filter(Boolean).join(" ") || undefined,
+                instruction,
+            });
+            await prisma.application.update({ where: { id: application.id }, data: { coverLetterText: coverLetter } });
+            return coverLetter;
+        } catch (error) {
+            logger.warn("Cover letter could not be written", { applicationId: application.id, err: error });
+            return null;
         }
     }
 

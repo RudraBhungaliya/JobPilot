@@ -1,7 +1,4 @@
-import pino, {
-  type Logger as PinoLogger,
-  type SerializedError,
-} from "pino";
+import pino, { type Logger as PinoLogger } from "pino";
 
 import { getEnv } from "../../config/env.js";
 
@@ -27,7 +24,20 @@ function redactValue(value: unknown): unknown {
   return String(value);
 }
 
+/** The properties of an error are not enumerable, so copying it field by field would lose what went wrong. */
+function describeError(error: Error): Record<string, unknown> {
+  const { code, cause } = error as Error & { code?: unknown };
+  return {
+    type: error.name,
+    message: error.message,
+    stack: error.stack,
+    ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+    ...(cause instanceof Error ? { cause: { type: cause.name, message: cause.message } } : {}),
+  };
+}
+
 function redactObject(obj: Record<string, unknown>): Record<string, unknown> {
+  if (obj instanceof Error) return describeError(obj);
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (SECRET_KEY_PATTERN.test(key)) {
@@ -59,39 +69,8 @@ const loggerInstance: PinoLogger = pino({
   },
   timestamp: pino.stdTimeFunctions.isoTime,
   base: undefined,
-  serializers: {
-    err: (err: Error | SerializedError) => {
-      if (!err || typeof err !== "object") return err as SerializedError;
-      const message =
-        typeof (err as Error).message === "string"
-          ? (err as Error).message
-          : String(err);
-      const stack =
-        typeof (err as Error).stack === "string"
-          ? (err as Error).stack
-          : undefined;
-      return redactObject({
-        type: (err as Error).name || "Error",
-        message,
-        stack,
-      }) as SerializedError;
-    },
-    req: (req) => {
-      if (!req || typeof req !== "object") return req;
-      const headers = (req as { headers?: Record<string, unknown> }).headers;
-      return {
-        method: (req as { method?: string }).method,
-        url: (req as { url?: string }).url,
-        headers: headers ? redactObject(headers) : headers,
-      };
-    },
-    res: (res) => {
-      if (!res || typeof res !== "object") return res;
-      return {
-        statusCode: (res as { statusCode?: number }).statusCode,
-      };
-    },
-  },
+  // Errors are described before they get here.
+  serializers: { err: (err) => err },
 });
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
