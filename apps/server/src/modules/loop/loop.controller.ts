@@ -1,8 +1,12 @@
 import { publicMessage } from "../../core/errors/public-message.js";
+import { AppError } from "../../core/errors/AppError.js";
 import type { Request, Response } from "express";
 import loopService from "./loop.service.js";
 import { createLoopSchema, updateLoopSchema } from "./loop.validators.js";
 import loopExecutionEngine from "./loop-execution.engine.js";
+
+/** A loop that does not exist, or belongs to somebody else, is a 404. Anything else is a refused request. */
+const statusOf = (error: unknown) => (error instanceof AppError ? error.statusCode : 400);
 
 export class LoopController {
   private getUserId(req: Request): string {
@@ -20,7 +24,7 @@ export class LoopController {
         message: "Job search loop created successfully.",
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to create job search loop."),
       });
@@ -71,7 +75,7 @@ export class LoopController {
         message: "Loop updated successfully.",
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to update loop."),
       });
@@ -85,7 +89,7 @@ export class LoopController {
       const result = await loopService.deleteLoop(userId, loopId);
       return res.json(result);
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to delete loop."),
       });
@@ -103,7 +107,7 @@ export class LoopController {
         message: `Loop "${loop.name}" has been paused.`,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to pause loop."),
       });
@@ -121,7 +125,7 @@ export class LoopController {
         message: `Loop "${loop.name}" has been resumed.`,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to resume loop."),
       });
@@ -136,7 +140,7 @@ export class LoopController {
       const result = await loopService.runLoop(userId, loopId, { syncPipeline });
       return res.json(result);
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to execute loop run."),
       });
@@ -187,7 +191,7 @@ export class LoopController {
         message: `Matched and ranked ${matches.length} jobs for loop.`,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to match loop jobs."),
       });
@@ -205,7 +209,7 @@ export class LoopController {
         count: matches.length,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to fetch loop matches."),
       });
@@ -224,7 +228,7 @@ export class LoopController {
         message: result.message,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to sync loop pipeline."),
       });
@@ -241,7 +245,7 @@ export class LoopController {
         data: stats,
       });
     } catch (err: any) {
-      return res.status(400).json({
+      return res.status(statusOf(err)).json({
         success: false,
         message: publicMessage(err, "Failed to get loop pipeline stats."),
       });

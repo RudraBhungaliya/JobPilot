@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import loopService from "../modules/loop/loop.service.js";
+import loopController from "../modules/loop/loop.controller.js";
 import loopExecutionEngine from "../modules/loop/loop-execution.engine.js";
 import { prisma } from "@jobpilot/database";
 import liveAtsService from "../modules/sources/live-ats.service.js";
@@ -99,6 +100,16 @@ test("Task 6: Search Loops & Scheduling Verification Suite", async (t) => {
       /Job search loop not found/,
       "User B must not be able to edit User A's loop"
     );
+
+    // Every action on the loop of somebody else is a 404 that names neither the loop nor a user.
+    for (const action of ["getById", "update", "delete", "pause", "resume", "run", "matchJobs", "getMatches", "syncPipeline", "getPipelineStats"] as const) {
+      let status = 200;
+      let body: any;
+      const res: any = { status: (code: number) => { status = code; return res; }, json: (value: unknown) => { body = value; return res; } };
+      await loopController[action]({ user: { id: userIdB }, params: { id: createdLoop.id }, body: {} } as any, res);
+      assert.equal(status, 404, action);
+      assert.equal(body.message, "Job search loop not found.", action);
+    }
 
     console.log("    ✓ Per-user isolation strictly verified");
   });

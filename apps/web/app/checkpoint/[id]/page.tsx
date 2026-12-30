@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, AppWindow, ArrowLeft, CheckCircle2, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { RemoteBrowser } from "@/components/remote-browser";
+import { toTrackerStatus } from "@/lib/application-status";
 import { CheckpointQuestionField, needsAnswer, type CheckpointQuestion } from "@/components/checkpoint-question";
 
 interface Checkpoint {
@@ -33,7 +34,6 @@ interface CheckpointApplication {
 
 const SENT = ["SUBMITTED", "APPLIED", "INTERVIEW", "OFFER", "ACCEPTED"];
 const WAITING = ["WAITING_FOR_USER", "REVIEW_REQUIRED", "VERIFICATION_PENDING"];
-const STOPPED = ["FAILED", "WITHDRAWN", "REJECTED"];
 const POLL_MS = 3_000;
 
 const PRIMARY = "inline-flex items-center justify-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#2997FF] disabled:opacity-50";
@@ -100,7 +100,8 @@ export default function CheckpointPage() {
 
   const status = application?.status ?? "";
   const proof = application?.submissionProof;
-  const inProgress = application !== null && ![...SENT, ...WAITING, ...STOPPED].includes(status);
+  const stage = application ? toTrackerStatus(status) : null;
+  const inProgress = stage === "QUEUED" || stage === "RUNNING";
 
   useEffect(() => {
     const first = setTimeout(() => void load(), 0);
@@ -227,14 +228,19 @@ export default function CheckpointPage() {
             </Notice>
           )
         )}
-        {STOPPED.includes(status) && (
+        {(stage === "FAILED" || stage === "ARCHIVED") && (
           <Notice icon={<AlertTriangle className="h-5 w-5 text-[#B3261E]" aria-hidden />} title="This application has ended">
             {application?.failureReason || "It will not continue."}
           </Notice>
         )}
+        {stage === "SAVED" && (
+          <Notice icon={<AppWindow className="h-5 w-5 text-[#6E6E73]" aria-hidden />} title="This job is only saved">
+            No application has been started. Apply to it from Job Openings.
+          </Notice>
+        )}
         {inProgress && (
-          <Notice icon={<RefreshCw className="h-5 w-5 animate-spin text-[#0071E3]" aria-hidden />} title="Your application is in progress">
-            JobPilot is continuing from where it stopped. You can close this page. We will email you if you are needed again.
+          <Notice icon={<RefreshCw className="h-5 w-5 animate-spin text-[#0071E3]" aria-hidden />} title={stage === "QUEUED" ? "Your application is in the queue" : "Your application is in progress"}>
+            {stage === "QUEUED" ? "It starts by itself." : "JobPilot is working on it."} You can close this page. We will email you if you are needed.
           </Notice>
         )}
 
