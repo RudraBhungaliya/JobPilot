@@ -1,6 +1,7 @@
 import { prisma } from "@jobpilot/database";
 import type { ApplicationStatus } from "@jobpilot/database";
 import agentRunStatusService from "../agent/agent-run-status.service.js";
+import logger from "../../core/logger/logger.js";
 import emailService from "../notification/email.service.js";
 import { isEmailedTransition, sendApplicationStatusEmail } from "../notification/application-mailer.js";
 import { describeProof, isProof, type SubmissionProof } from "./submission-proof.js";
@@ -92,9 +93,7 @@ export class ApplicationStateMachine {
                 );
             }
         } else if (currentStatus !== req.newStatus && !allowedTargets.includes(req.newStatus)) {
-            console.warn(
-                `[StateMachine] Invalid transition from ${currentStatus} to ${req.newStatus} for application ${req.applicationId}. Proceeding with forced override for worker resiliency.`
-            );
+            logger.warn("Unusual application status change", { applicationId: req.applicationId, from: currentStatus, to: req.newStatus, actor: req.actor });
         }
 
         const confirmationCodeToPersist =
@@ -109,7 +108,9 @@ export class ApplicationStateMachine {
                 data: {
                     status: req.newStatus,
                     appliedAt: req.newStatus === "APPLIED" || req.newStatus === "SUBMITTED" ? (application.appliedAt || new Date()) : application.appliedAt,
-                    failureReason: ["FAILED", "WAITING_FOR_USER", "ARCHIVED"].includes(req.newStatus) ? req.reason : application.failureReason,
+                    failureReason: ["FAILED", "WAITING_FOR_USER", "ARCHIVED"].includes(req.newStatus) ? req.reason
+                        // Whatever went wrong before does not describe the new attempt.
+                        : req.newStatus === "QUEUED" ? null : application.failureReason,
                     confirmationCode: confirmationCodeToPersist,
                 },
             });
@@ -184,8 +185,8 @@ export class ApplicationStateMachine {
                     },
                 });
             }
-        } catch {
-            // Queue record sync non-blocking
+        } catch (err) {
+            logger.error({ err, applicationId: req.applicationId, status: req.newStatus }, "The queue entry could not follow its application");
         }
 
         // 1c. The agent run that started this application follows its status
@@ -240,7 +241,7 @@ export class ApplicationStateMachine {
                     remainingFields: req.metadata?.missingFields,
                 });
             } catch (err) {
-                console.error("[StateMachine] Intervention email failed:", err);
+                logger.error({ err, applicationId: application.id }, "Intervention email failed");
             }
         }
 
@@ -264,7 +265,7 @@ export class ApplicationStateMachine {
                 });
             }
         } catch (err) {
-            console.error("[StateMachine] Intervention notification failed:", err);
+            logger.error({ err, applicationId: application.id }, "Intervention notification failed");
         }
     }
 
@@ -291,7 +292,7 @@ export class ApplicationStateMachine {
                 });
             }
         } catch (err) {
-            console.error("[StateMachine] Status notification failed:", err);
+            logger.error({ err, applicationId: application.id }, "Status notification failed");
         }
     }
 

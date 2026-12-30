@@ -1,3 +1,4 @@
+import { publicMessage } from "../../core/errors/public-message.js";
 import { prisma } from "@jobpilot/database";
 import { readScreenshot } from "./submission-proof.js";
 import logger from "../../core/logger/logger.js";
@@ -179,7 +180,7 @@ class ApplicationController {
             } catch (err: any) {
                 return res.status(400).json({
                     success: false,
-                    message: err.message || "Failed to resolve human action.",
+                    message: publicMessage(err, "Failed to resolve human action."),
                 });
             }
         } else {
@@ -252,7 +253,7 @@ class ApplicationController {
             return res.status(error instanceof JobNotEligibleError ? error.statusCode : 400).json({
                 success: false,
                 code: error instanceof JobNotEligibleError ? error.code : undefined,
-                message: error.message || "Failed to initiate auto-apply.",
+                message: publicMessage(error, "Failed to initiate auto-apply."),
             });
         }
     }
@@ -377,7 +378,7 @@ class ApplicationController {
         } catch (error: any) {
             return res.status(400).json({
                 success: false,
-                message: error.message || "Failed to resolve checkpoint.",
+                message: publicMessage(error, "Failed to resolve checkpoint."),
             });
         }
     }
@@ -629,7 +630,7 @@ class ApplicationController {
         } catch (err: any) {
             return res.status(400).json({
                 success: false,
-                message: err.message || "Failed to sync jobs into application pipeline.",
+                message: publicMessage(err, "Failed to sync jobs into application pipeline."),
             });
         }
     }
@@ -646,7 +647,7 @@ class ApplicationController {
         } catch (err: any) {
             return res.status(400).json({
                 success: false,
-                message: err.message || "Failed to get pipeline stats.",
+                message: publicMessage(err, "Failed to get pipeline stats."),
             });
         }
     }

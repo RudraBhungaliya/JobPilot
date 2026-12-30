@@ -130,7 +130,7 @@ class HumanActionService {
                 });
             }
         } catch (mailErr) {
-            console.error("Failed to send HITL email notification:", mailErr);
+            logger.error("The email about a checkpoint failed", { applicationId: input.applicationId, err: mailErr });
         }
 
         return humanAction;

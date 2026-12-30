@@ -1,21 +1,7 @@
-import path from "node:path";
-import fs from "node:fs";
-import dotenv from "dotenv";
-
-dotenv.config();
-const envCandidates = [
-    path.resolve(process.cwd(), ".env"),
-    path.resolve(process.cwd(), "../../.env"),
-    path.resolve(process.cwd(), "../.env"),
-];
-for (const cand of envCandidates) {
-    if (fs.existsSync(cand)) {
-        dotenv.config({ path: cand });
-    }
-}
-
-
+// Must stay the first import.
+import "./config/load-env-files.js";
 import app from "./app.js";
+import logger from "./core/logger/logger.js";
 import { isDevAuthEnabled } from "./modules/auth/auth.middleware.js";
 import queueWorker from "./modules/queue/queue.worker.js";
 import emailService from "./modules/notification/email.service.js";
@@ -36,6 +22,16 @@ if (isDevAuthEnabled() && !LOOPBACK.includes(HOST)) {
 
 shutdownService.installSignalHandlers();
 
+// A page that closes at the wrong moment must not end the applications of everybody else.
+process.on("unhandledRejection", (reason) => {
+    logger.error("Unhandled rejection", { err: reason instanceof Error ? reason : new Error(String(reason)) });
+});
+// After this the state of the process is unknown, so it finishes its work and is started again.
+process.on("uncaughtException", (err) => {
+    logger.error("Uncaught exception", { err });
+    void shutdownService.shutdown().finally(() => process.exit(1));
+});
+
 const server = app.listen(PORT, HOST, (error?: Error) => {
     // Without a port nothing can reach this process, but its workers would still take jobs from the queue.
     if (error) {
@@ -51,5 +47,9 @@ const server = app.listen(PORT, HOST, (error?: Error) => {
     jobOpeningSync.start();
     jobCleanup.start();
 });
+
+// Longer than the proxy in front keeps a connection. Otherwise it sends requests into connections that have just closed.
+server.keepAliveTimeout = 75_000;
+server.headersTimeout = 80_000;
 
 export default server;

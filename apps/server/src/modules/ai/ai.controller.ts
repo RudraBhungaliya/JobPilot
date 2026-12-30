@@ -47,6 +47,7 @@ class AIController {
 
         const result =
             await aiService.tailorResume(
+                req.user.id,
                 body,
             );
 
@@ -82,8 +83,7 @@ class AIController {
         res: Response,
     ) {
 
-        const html =
-            req.body.html;
+        const { html } = formAnalysisSchema.parse(req.body);
 
         const result =
             await aiService.analyzeForm(

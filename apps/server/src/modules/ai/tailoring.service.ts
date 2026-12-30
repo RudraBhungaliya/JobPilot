@@ -1,5 +1,6 @@
 import providerFactory from "../../core/llm/provider.factory.js";
 import { prisma } from "@jobpilot/database";
+import logger from "../../core/logger/logger.js";
 
 export interface TailoringInput {
     userId: string;
@@ -8,6 +9,8 @@ export interface TailoringInput {
     jobTitle: string;
     companyName: string;
     jobDescription?: string;
+    /** What the candidate asked to stress. */
+    instruction?: string;
     customQuestions?: Array<{
         question: string;
         label: string;
@@ -98,13 +101,16 @@ TARGET JOB OPENING:
 REAL VERIFIED CANDIDATE DATA:
 - Name: ${candidateContext.name}
 - Email: ${candidateContext.email}
-- Current Title: ${candidateContext.currentTitle}
-- Experience: ${candidateContext.yearsOfExperience} years
+- Current Title: ${candidateContext.currentTitle ?? "Not stated"}
+- Experience: ${candidateContext.yearsOfExperience == null ? "Not stated" : `${candidateContext.yearsOfExperience} years`}
 - Verified Skills: ${JSON.stringify(candidateContext.skills)}
 - Resume Excerpt:
 """
 ${candidateContext.extractedResume}
 """
+
+THE CANDIDATE ASKED FOR:
+${input.instruction || "Nothing in particular."}
 
 CUSTOM APPLICATION QUESTIONS (IF ANY):
 ${JSON.stringify(input.customQuestions || [])}
@@ -157,7 +163,7 @@ Return a valid JSON object matching this exact structure:
                 confidence: result.confidence,
             };
         } catch (error) {
-            console.warn("AI resume tailoring failed.", error);
+            logger.warn("Tailoring failed", { jobId: input.jobId, err: error });
             throw error;
         }
     }

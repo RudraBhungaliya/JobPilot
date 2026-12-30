@@ -1,4 +1,4 @@
-import { prisma } from "@jobpilot/database";
+import { prisma, type LoopStatus } from "@jobpilot/database";
 import { MIN_LISTED_SCORE, buildCandidateFit, findUnsuitable, roleFitScore, vacancyKey, type CandidateFit } from "../matching/job-suitability.js";
 import { AUTO_APPLY_SOURCES, EMPLOYER_SOURCES } from "../sources/live-ats.service.js";
 import liveAtsService from "../sources/live-ats.service.js";
@@ -39,11 +39,36 @@ const MAX_SIMILAR_JOBS = 20;
 /** A failed search is usually a job board or network problem, so it is tried again soon. */
 const RETRY_AFTER_ERROR_MS = 60 * 60 * 1000;
 
+class LoopDeletedError extends Error {
+  constructor() {
+    super("This search loop was deleted.");
+  }
+}
+
 export class LoopExecutionEngine {
   private timer: NodeJS.Timeout | null = null;
   private isProcessingDueLoops = false;
   private checkIntervalMs = 60 * 1000; // default 60 seconds
   private lastSchedulerRunAt: Date | null = null;
+  private readonly running = new Map<string, Promise<RunLoopResponse>>();
+
+  /** A loop that is already running is not started twice: both would save the same jobs. */
+  executeLoop(loopId: string, userId?: string, options?: { syncPipeline?: boolean }): Promise<RunLoopResponse> {
+    // The candidate is part of the key, so nobody receives the result of somebody else's loop.
+    const key = `${userId ?? ""}:${loopId}`;
+    const current = this.running.get(key);
+    if (current) return current;
+    const run = this.runLoop(loopId, userId, options).finally(() => this.running.delete(key));
+    this.running.set(key, run);
+    return run;
+  }
+
+  /** The candidate can pause or delete a loop while it runs. */
+  private async currentStatus(loopId: string): Promise<LoopStatus> {
+    const loop = await prisma.jobSearchLoop.findFirst({ where: { id: loopId }, select: { status: true } });
+    if (!loop) throw new LoopDeletedError();
+    return loop.status;
+  }
 
   /**
    * Execute live discovery for an individual Job Search Loop.
@@ -53,7 +78,7 @@ export class LoopExecutionEngine {
    * - Sets status to ERROR if a fatal failure occurs.
    * - Does NOT submit applications without explicit candidate approval.
    */
-  async executeLoop(
+  private async runLoop(
     loopId: string,
     userId?: string,
     options?: { syncPipeline?: boolean }
@@ -232,7 +257,6 @@ export class LoopExecutionEngine {
 
         // Find or create the real Company record
         const companyName = job.company.trim();
-        const companySlug = companyName.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-");
         
         let company = await prisma.company.findUnique({
           where: {
@@ -247,7 +271,6 @@ export class LoopExecutionEngine {
           company = await prisma.company.create({
             data: {
               name: companyName,
-              domain: `${companySlug || "company"}.com`,
               location: job.location || null,
               verifiedAts: job.source,
               tier: scorecard.companyTier,
@@ -308,12 +331,13 @@ export class LoopExecutionEngine {
       const nextRunAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
       // 8. Update loop status, timestamps, and discovery count
+      const status = await this.currentStatus(loop.id);
       const updatedLoop = await prisma.jobSearchLoop.update({
         where: { id: loop.id },
         data: {
           lastRunAt: now,
           nextRunAt,
-          status: "ACTIVE",
+          status: status === "ERROR" ? "ACTIVE" : status,
           discoveredCount: { increment: newlyPersistedCount },
         },
         include: {
@@ -337,7 +361,7 @@ export class LoopExecutionEngine {
           loopName: loop.name,
           discoveredCount,
           newlyPersistedCount,
-          status: "ACTIVE",
+          status: updatedLoop.status,
           timestamp: new Date().toISOString(),
         });
 
@@ -398,15 +422,18 @@ export class LoopExecutionEngine {
       });
 
       try {
+        const status = await this.currentStatus(loop.id);
         await prisma.jobSearchLoop.update({
           where: { id: loop.id },
           data: {
-            status: "ERROR",
+            status: status === "ACTIVE" ? "ERROR" : status,
             lastRunAt: new Date(),
             nextRunAt: new Date(Date.now() + RETRY_AFTER_ERROR_MS),
           },
         });
       } catch (dbErr) {
+        // Deleted meanwhile, so there is nothing to report.
+        if (dbErr instanceof LoopDeletedError) throw dbErr;
         logger.error("LoopExecutionEngine: failed to update loop to ERROR state", {
           loopId: loop.id,
           error: dbErr instanceof Error ? dbErr.message : String(dbErr),

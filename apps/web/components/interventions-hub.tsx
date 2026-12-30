@@ -160,7 +160,7 @@ export function InterventionsHub({
                 </span>
               </div>
               <p className="text-xs text-[#6E6E73] mt-1 max-w-2xl leading-relaxed">
-                When the autonomous Playwright agent encounters anti-bot security challenges, CAPTCHAs, or employer custom questions, execution pauses safely. Review and resolve below to resume the pipeline.
+                When an application needs a sign-in, a security check, an answer or your approval, it stops and waits here. Nothing is lost.
               </p>
             </div>
           </div>
@@ -304,7 +304,7 @@ export function InterventionsHub({
                       Checkpoint Trigger Reason:
                     </div>
                     <div className="text-[#6E6E73] leading-relaxed">
-                      {app.failureReason || app.reason || "Autonomous automation reached verification check. Human approval required to complete."}
+                      {app.failureReason || app.reason || "This application needs your input to continue."}
                     </div>
                   </div>
                 </div>

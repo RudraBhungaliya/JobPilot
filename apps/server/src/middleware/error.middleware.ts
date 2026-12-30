@@ -7,6 +7,14 @@ import type {
 import { ZodError } from "zod";
 
 import { AppError } from "../core/errors/index.js";
+import logger from "../core/logger/logger.js";
+
+const UNKNOWN_ADDRESS = "This address does not exist.";
+
+/** The API answers in JSON, also when there is nothing at an address. */
+export function notFoundMiddleware(_req: Request, res: Response): void {
+    res.status(404).json({ success: false, message: UNKNOWN_ADDRESS, error: { code: "NOT_FOUND", message: UNKNOWN_ADDRESS } });
+}
 
 export function errorMiddleware(
     err : Error,
@@ -44,7 +52,7 @@ export function errorMiddleware(
         return;
     }
 
-    console.error(err);
+    logger.error("Unexpected error", { requestId: req.id, method: req.method, path: req.path, err });
 
     res.status(500).json({
         success : false,
@@ -56,6 +64,7 @@ export function errorMiddleware(
             ? "Something went wrong."
             : err.message,
         },
+        requestId : req.id,
     });
 }
 
